@@ -1,0 +1,1155 @@
+"use client";
+
+import { AppShell } from "@/components/layout/app-shell";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Modal } from "@/components/ui/modal";
+import { Select } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import { useToast } from "@/components/ui/toast";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { createClient } from "@/lib/supabase/client";
+import { formatCurrency, formatDate } from "@/lib/utils";
+import {
+  Plus,
+  Search,
+  Edit2,
+  Trash2,
+  Building2,
+  User,
+  ChevronLeft,
+  ChevronRight,
+  DollarSign,
+  TrendingUp,
+  AlertTriangle,
+  ShoppingCart,
+  Download,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import type { Order, Restaurant, Profile } from "@/lib/types";
+import {
+  startOfDay,
+  endOfDay,
+  startOfWeek,
+  endOfWeek,
+  startOfMonth,
+  endOfMonth,
+  format,
+  addDays,
+  addWeeks,
+  addMonths,
+} from "date-fns";
+
+type Period = "daily" | "weekly" | "monthly" | "custom";
+
+interface OrdersClientProps {
+  userId: string;
+  role: string;
+  userName: string;
+}
+
+interface FormErrors {
+  restaurant?: string;
+  item?: string;
+  itemAmount?: string;
+  itemCostPerAmount?: string;
+  salesPerson?: string;
+}
+
+export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
+  const [orders, setOrders] = useState<
+    (Order & { restaurant?: Restaurant; sales_person?: Profile })[]
+  >([]);
+  const [restaurants, setRestaurants] = useState<Restaurant[]>([]);
+  const [salesPeople, setSalesPeople] = useState<Profile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState("");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formErrors, setFormErrors] = useState<FormErrors>({});
+
+  // Period filter state (lazily initialized from localStorage)
+  const [period, setPeriod] = useState<Period>(() => {
+    if (typeof window === "undefined") return "daily";
+    try {
+      const saved = localStorage.getItem("orders-filters");
+      if (saved) return JSON.parse(saved).period || "daily";
+    } catch {}
+    return "daily";
+  });
+  const [dateAnchor, setDateAnchor] = useState<Date>(() => {
+    if (typeof window === "undefined") return new Date();
+    try {
+      const saved = localStorage.getItem("orders-filters");
+      if (saved) {
+        const d = JSON.parse(saved).dateAnchor;
+        return d ? new Date(d) : new Date();
+      }
+    } catch {}
+    return new Date();
+  });
+  const [customStart, setCustomStart] = useState(() => {
+    if (typeof window === "undefined") return format(new Date(Date.now() - 7 * 86400000), "yyyy-MM-dd");
+    try {
+      const saved = localStorage.getItem("orders-filters");
+      if (saved) return JSON.parse(saved).customStart || format(new Date(Date.now() - 7 * 86400000), "yyyy-MM-dd");
+    } catch {}
+    return format(new Date(Date.now() - 7 * 86400000), "yyyy-MM-dd");
+  });
+  const [customEnd, setCustomEnd] = useState(() => {
+    if (typeof window === "undefined") return format(new Date(), "yyyy-MM-dd");
+    try {
+      const saved = localStorage.getItem("orders-filters");
+      if (saved) return JSON.parse(saved).customEnd || format(new Date(), "yyyy-MM-dd");
+    } catch {}
+    return format(new Date(), "yyyy-MM-dd");
+  });
+  const [purchaseType, setPurchaseType] = useState<"all" | "restaurant" | "catering">(() => {
+    if (typeof window === "undefined") return "all";
+    try {
+      const saved = localStorage.getItem("orders-filters");
+      if (saved) return JSON.parse(saved).purchaseType || "all";
+    } catch {}
+    return "all";
+  });
+  const [dateError, setDateError] = useState("");
+  const [selectedRestaurant, setSelectedRestaurant] = useState<string>(() => {
+    if (typeof window === "undefined") return "all";
+    try {
+      const saved = localStorage.getItem("orders-filters");
+      if (saved) return JSON.parse(saved).selectedRestaurant || "all";
+    } catch {}
+    return "all";
+  });
+
+  // Summary state (totals for the full filtered period)
+  const [summary, setSummary] = useState({ totalPaid: 0, totalUnpaid: 0, total: 0, paidCount: 0, unpaidCount: 0 });
+
+  // Pagination state
+  const [currentPage, setCurrentPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const pageSize = 10;
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+
+  // Form state
+  const [formRestaurant, setFormRestaurant] = useState("");
+  const [formItem, setFormItem] = useState("");
+  const [formItemAmount, setFormItemAmount] = useState("");
+  const [formItemCostPerAmount, setFormItemCostPerAmount] = useState("");
+  const [formStatus, setFormStatus] = useState<"paid" | "unpaid">("unpaid");
+  const [formDate, setFormDate] = useState(new Date().toISOString().split("T")[0]);
+  const [formNotes, setFormNotes] = useState("");
+  const [formSalesPerson, setFormSalesPerson] = useState("");
+  const [formPurchaseType, setFormPurchaseType] = useState<"restaurant" | "catering">("restaurant");
+
+  const calculatedTotal =
+    parseFloat(formItemAmount || "0") * parseFloat(formItemCostPerAmount || "0");
+
+  const supabase = createClient();
+  const { toast } = useToast();
+
+  const getDateRange = (): { start: string; end: string } => {
+    switch (period) {
+      case "daily":
+        return {
+          start: format(startOfDay(dateAnchor), "yyyy-MM-dd"),
+          end: format(endOfDay(dateAnchor), "yyyy-MM-dd"),
+        };
+      case "weekly":
+        return {
+          start: format(startOfWeek(dateAnchor, { weekStartsOn: 1 }), "yyyy-MM-dd"),
+          end: format(endOfWeek(dateAnchor, { weekStartsOn: 1 }), "yyyy-MM-dd"),
+        };
+      case "monthly":
+        return {
+          start: format(startOfMonth(dateAnchor), "yyyy-MM-dd"),
+          end: format(endOfMonth(dateAnchor), "yyyy-MM-dd"),
+        };
+      case "custom":
+        return { start: customStart, end: customEnd };
+    }
+  };
+
+  const navigate = (direction: "prev" | "next") => {
+    const delta = direction === "prev" ? -1 : 1;
+    let newDate: Date;
+    switch (period) {
+      case "daily":
+        newDate = addDays(dateAnchor, delta);
+        break;
+      case "weekly":
+        newDate = addWeeks(dateAnchor, delta);
+        break;
+      case "monthly":
+        newDate = addMonths(dateAnchor, delta);
+        break;
+      default:
+        return;
+    }
+    if (direction === "next" && newDate > new Date()) return;
+    setDateAnchor(newDate);
+  };
+
+  const getPeriodLabel = () => {
+    const { start, end } = getDateRange();
+    if (period === "daily") return format(dateAnchor, "EEEE, MMMM d, yyyy");
+    if (period === "weekly")
+      return `${format(startOfWeek(dateAnchor, { weekStartsOn: 1 }), "MMM d")} – ${format(endOfWeek(dateAnchor, { weekStartsOn: 1 }), "MMM d, yyyy")}`;
+    if (period === "monthly") return format(dateAnchor, "MMMM yyyy");
+    return `${customStart} – ${customEnd}`;
+  };
+
+  const fetchOrders = async (page: number, term: string) => {
+    const from = (page - 1) * pageSize;
+    const to = from + pageSize - 1;
+    const { start, end } = getDateRange();
+
+    let query = supabase
+      .from("orders")
+      .select(
+        "*, restaurant:restaurants(*), sales_person:profiles!orders_sales_person_id_fkey(*)",
+        { count: "exact" }
+      )
+      .gte("order_date", start)
+      .lte("order_date", end)
+      .order("order_date", { ascending: false })
+      .range(from, to);
+
+    if (selectedRestaurant !== "all") {
+      query = query.eq("restaurant_id", selectedRestaurant);
+    }
+
+    if (purchaseType !== "all") {
+      query = query.eq("purchase_type", purchaseType);
+    }
+
+    if (term) {
+      query = query.ilike("item_name", `%${term}%`);
+    }
+
+    const { data, count, error } = await query;
+    if (error) {
+      toast(`Failed to load orders: ${error.message}`, "error");
+      return [];
+    }
+    if (data) {
+      setOrders(data as any);
+      setTotalCount(count || 0);
+    }
+    return data || [];
+  };
+
+  const fetchRestaurants = async () => {
+    const { data, error } = await supabase
+      .from("restaurants")
+      .select("*")
+      .order("name");
+    if (error) {
+      toast(`Failed to load restaurants: ${error.message}`, "error");
+      return;
+    }
+    if (data) setRestaurants(data);
+  };
+
+  const fetchSalesPeople = async () => {
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("*")
+      .order("full_name");
+    if (error) {
+      toast(`Failed to load sales people: ${error.message}`, "error");
+      return;
+    }
+    if (data) setSalesPeople(data);
+  };
+
+  // Load restaurants & sales people once on mount
+  useEffect(() => {
+    fetchRestaurants();
+    fetchSalesPeople();
+  }, []);
+
+  // Persist filter preferences to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "orders-filters",
+        JSON.stringify({
+          period,
+          dateAnchor: dateAnchor.toISOString(),
+          customStart,
+          customEnd,
+          selectedRestaurant,
+          purchaseType,
+        })
+      );
+    } catch {}
+  }, [period, dateAnchor, customStart, customEnd, selectedRestaurant, purchaseType]);
+
+  // Fetch orders and summary whenever the page, search, or period filter changes
+  useEffect(() => {
+    setLoading(true);
+    setCurrentPage(1);
+    setSummary({ totalPaid: 0, totalUnpaid: 0, total: 0, paidCount: 0, unpaidCount: 0 });
+    const { start, end } = getDateRange();
+
+    // Fetch summary totals for the full period (unpaginated)
+    let summaryQuery = supabase
+      .from("orders")
+      .select("amount, status")
+      .gte("order_date", start)
+      .lte("order_date", end);
+
+    if (selectedRestaurant !== "all") {
+      summaryQuery = summaryQuery.eq("restaurant_id", selectedRestaurant);
+    }
+
+    if (purchaseType !== "all") {
+      summaryQuery = summaryQuery.eq("purchase_type", purchaseType);
+    }
+
+    summaryQuery.then(({ data, error }) => {
+      if (!error && data) {
+        const totalPaid = data
+          .filter((o) => o.status === "paid")
+          .reduce((sum, o) => sum + Number(o.amount), 0);
+        const totalUnpaid = data
+          .filter((o) => o.status === "unpaid")
+          .reduce((sum, o) => sum + Number(o.amount), 0);
+        setSummary({
+          totalPaid,
+          totalUnpaid,
+          total: totalPaid + totalUnpaid,
+          paidCount: data.filter((o) => o.status === "paid").length,
+          unpaidCount: data.filter((o) => o.status === "unpaid").length,
+        });
+      }
+    });
+
+    fetchOrders(1, search).finally(() => setLoading(false));
+  }, [period, dateAnchor, customStart, customEnd, selectedRestaurant, search]);
+
+  const validateForm = (): boolean => {
+    const errors: FormErrors = {};
+
+    if (!formRestaurant) {
+      errors.restaurant = "Please select a restaurant";
+    }
+    if (!formItem.trim()) {
+      errors.item = "Item name is required";
+    }
+    if (!formItemAmount) {
+      errors.itemAmount = "Item amount is required";
+    } else {
+      const parsed = parseFloat(formItemAmount);
+      if (isNaN(parsed) || parsed <= 0) {
+        errors.itemAmount = "Please enter a valid positive number";
+      }
+    }
+    if (!formItemCostPerAmount) {
+      errors.itemCostPerAmount = "Cost per amount is required";
+    } else {
+      const parsed = parseFloat(formItemCostPerAmount);
+      if (isNaN(parsed) || parsed < 0) {
+        errors.itemCostPerAmount = "Please enter a valid non-negative number";
+      }
+    }
+    if (!formSalesPerson) {
+      errors.salesPerson = "Please select a sales person";
+    }
+
+    setFormErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  const clearFormErrors = () => setFormErrors({});
+
+  const resetForm = () => {
+    setFormRestaurant("");
+    setFormItem("");
+    setFormItemAmount("");
+    setFormItemCostPerAmount("");
+    setFormStatus("unpaid");
+    setFormDate(new Date().toISOString().split("T")[0]);
+    setFormNotes("");
+    setFormSalesPerson(userId);
+    setFormPurchaseType("restaurant");
+    setEditingOrder(null);
+    clearFormErrors();
+  };
+
+  const openEditModal = (order: Order) => {
+    setEditingOrder(order);
+    setFormRestaurant(order.restaurant_id);
+    setFormItem(order.item_name);
+    setFormItemAmount(order.item_amount.toString());
+    setFormItemCostPerAmount(order.item_cost_per_amount.toString());
+    setFormStatus(order.status);
+    setFormPurchaseType(order.purchase_type);
+    setFormDate(order.order_date);
+    setFormNotes(order.notes || "");
+    setFormSalesPerson(order.sales_person_id);
+    clearFormErrors();
+    setModalOpen(true);
+  };
+
+  const handleSave = async () => {
+    if (!validateForm()) return;
+
+    setSaving(true);
+    const itemAmount = parseFloat(formItemAmount);
+    const itemCostPerAmount = parseFloat(formItemCostPerAmount);
+    const totalAmount = itemAmount * itemCostPerAmount;
+
+    const orderData = {
+      restaurant_id: formRestaurant,
+      item_name: formItem.trim(),
+      item_amount: itemAmount,
+      item_cost_per_amount: itemCostPerAmount,
+      amount: totalAmount,
+      status: formStatus,
+      order_date: formDate,
+      notes: formNotes,
+      sales_person_id: formSalesPerson,
+      purchase_type: formPurchaseType,
+    };
+
+    if (editingOrder) {
+      const { error } = await supabase
+        .from("orders")
+        .update(orderData)
+        .eq("id", editingOrder.id);
+
+      if (error) {
+        toast(`Failed to update order: ${error.message}`, "error");
+        setSaving(false);
+        return;
+      }
+
+      toast("Order updated successfully", "success");
+      setSaving(false);
+      setModalOpen(false);
+      resetForm();
+      fetchOrders(currentPage, search);
+    } else {
+      const { error } = await supabase.from("orders").insert(orderData);
+
+      if (error) {
+        toast(`Failed to create order: ${error.message}`, "error");
+        setSaving(false);
+        return;
+      }
+
+      toast("Order created successfully", "success");
+      setSaving(false);
+      setModalOpen(false);
+      resetForm();
+      setCurrentPage(1);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!confirm("Are you sure you want to delete this order?")) return;
+
+    const { error } = await supabase.from("orders").delete().eq("id", id);
+    if (error) {
+      toast(`Failed to delete order: ${error.message}`, "error");
+      return;
+    }
+
+    toast("Order deleted successfully", "success");
+
+    // If we just deleted the last item on the last page, roll back one page
+    // and let the useEffect re-fetch
+    if (orders.length <= 1 && currentPage > 1) {
+      setCurrentPage((p) => p - 1);
+    } else {
+      fetchOrders(currentPage, search);
+    }
+  };
+
+  const handleResetFilters = () => {
+    try {
+      localStorage.removeItem("orders-filters");
+    } catch {}
+    setPeriod("daily");
+    setDateAnchor(new Date());
+    setCustomStart(format(new Date(Date.now() - 7 * 86400000), "yyyy-MM-dd"));
+    setCustomEnd(format(new Date(), "yyyy-MM-dd"));
+    setSelectedRestaurant("all");
+    setPurchaseType("all");
+    setDateError("");
+  };
+
+  const handleExportCSV = async () => {
+    try {
+      toast("Preparing export...", "info");
+      const { start, end } = getDateRange();
+
+      let query = supabase
+        .from("orders")
+        .select("*, restaurant:restaurants(*), sales_person:profiles!orders_sales_person_id_fkey(*)")
+        .gte("order_date", start)
+        .lte("order_date", end)
+        .order("order_date", { ascending: false });
+
+      if (selectedRestaurant !== "all") {
+        query = query.eq("restaurant_id", selectedRestaurant);
+      }
+
+      const { data, error } = await query;
+
+      if (error) {
+        toast(`Failed to export: ${error.message}`, "error");
+        return;
+      }
+
+      if (!data || data.length === 0) {
+        toast("No data to export for this period.", "error");
+        return;
+      }
+
+      // Build CSV
+      const headers = ["Item", "Restaurant", "Sales Person", "Date", "Qty", "Unit Price", "Total", "Status", "Type", "Notes"];
+      const rows = data.map((o: any) => [
+        `"${(o.item_name || "").replace(/"/g, '""')}"`,
+        `"${(o.restaurant?.name || "").replace(/"/g, '""')}"`,
+        `"${(o.sales_person?.full_name || "").replace(/"/g, '""')}"`,
+        o.order_date,
+        Number(o.item_amount),
+        Number(o.item_cost_per_amount),
+        Number(o.amount),
+        o.status,
+        o.purchase_type,
+        `"${(o.notes || "").replace(/"/g, '""')}"`,
+      ]);
+
+      // Compute summary from fetched data
+      const totalCost = data.reduce((sum: number, o: any) => sum + Number(o.amount), 0);
+      const totalPaid = data.filter((o: any) => o.status === "paid").reduce((sum: number, o: any) => sum + Number(o.amount), 0);
+      const totalUnpaid = data.filter((o: any) => o.status === "unpaid").reduce((sum: number, o: any) => sum + Number(o.amount), 0);
+      const restaurantTotal = data.filter((o: any) => o.purchase_type === "restaurant").reduce((sum: number, o: any) => sum + Number(o.amount), 0);
+      const cateringTotal = data.filter((o: any) => o.purchase_type === "catering").reduce((sum: number, o: any) => sum + Number(o.amount), 0);
+
+      const summaryRows = [
+        [],
+        ["Summary", "", "", "", "", "", "", "", "", ""],
+        [`"Total Cost"`, `"${formatCurrency(totalCost)}"`, "", "", "", "", "", "", "", ""],
+        [`"Total Paid"`, `"${formatCurrency(totalPaid)}"`, "", "", "", "", "", "", "", ""],
+        [`"Total Unpaid"`, `"${formatCurrency(totalUnpaid)}"`, "", "", "", "", "", "", "", ""],
+        [`"Restaurant Purchases"`, `"${formatCurrency(restaurantTotal)}"`, "", "", "", "", "", "", "", ""],
+        [`"Catering Services"`, `"${formatCurrency(cateringTotal)}"`, "", "", "", "", "", "", "", ""],
+      ];
+
+      const csvContent = "\uFEFF" + [headers.join(","), ...rows.map((r) => r.join(",")), ...summaryRows.map((r) => r.join(","))].join("\n");
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute("download", `orders-${getPeriodLabel().replace(/[\s,–]+/g, "-")}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      toast(`Exported ${data.length} orders to CSV.`, "success");
+    } catch (err) {
+      toast(`Export failed: ${(err as Error).message}`, "error");
+    }
+  };
+
+  const restaurantOptions = restaurants.map((r) => ({
+    value: r.id,
+    label: r.name,
+  }));
+
+  const salesPersonOptions = salesPeople.map((p) => ({
+    value: p.id,
+    label: `${p.full_name || p.email} (${p.role})`,
+  }));
+
+  return (
+    <AppShell userRole={role} userName={userName}>
+      <div className="space-y-6">
+        {/* Header */}
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-black" />
+            <input
+              placeholder="Search purchases..."
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setCurrentPage(1);
+              }}
+              className="h-11 w-full rounded-lg border-2 border-gray-300 bg-white pl-10 pr-4 text-base font-medium text-black placeholder:text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={handleExportCSV}>
+              <Download className="h-4 w-4" />
+              Export CSV
+            </Button>
+            <Button onClick={() => { resetForm(); setModalOpen(true); }}>
+              <Plus className="h-4 w-4" />
+              New Purchase
+            </Button>
+          </div>
+        </div>
+
+        {/* Purchase Type Tabs */}
+        <div className="flex gap-2 border-b-2 border-gray-200 pb-px">
+          {([
+            { value: "all" as const, label: "All Purchases" },
+            { value: "restaurant" as const, label: "Restaurant" },
+            { value: "catering" as const, label: "Catering" },
+          ]).map((tab) => (
+            <button
+              key={tab.value}
+              onClick={() => setPurchaseType(tab.value)}
+              className={`border-b-2 px-4 py-3 text-sm font-medium transition-colors -mb-[2px] ${
+                purchaseType === tab.value
+                  ? "border-indigo-600 text-black"
+                  : "border-transparent text-black hover:text-black"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Period Filter */}
+        <Card>
+          <CardContent className="p-4 sm:p-6">
+            <div className="flex flex-col gap-4">
+              {/* Period Tabs */}
+              <div className="flex flex-wrap gap-2">
+                {([
+                  { value: "daily" as Period, label: "Daily" },
+                  { value: "weekly" as Period, label: "Weekly" },
+                  { value: "monthly" as Period, label: "Monthly" },
+                  { value: "custom" as Period, label: "Custom" },
+                ]).map((tab) => (
+                  <button
+                    key={tab.value}
+                    onClick={() => { setPeriod(tab.value); setDateError(""); }}
+                    className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${
+                      period === tab.value
+                        ? "bg-indigo-600 text-black shadow-sm"
+                        : "bg-gray-100 text-black hover:bg-gray-200"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Date Navigation */}
+              <div className="flex flex-wrap items-center gap-3">
+                {period !== "custom" ? (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      onClick={() => navigate("prev")}
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </Button>
+                    <span className="text-sm font-semibold text-black min-w-[200px] text-center">
+                      {getPeriodLabel()}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      onClick={() => navigate("next")}
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setDateAnchor(new Date())}
+                    >
+                      Today
+                    </Button>
+                  </>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        type="date"
+                        value={customStart}
+                        onChange={(e) => {
+                          setCustomStart(e.target.value);
+                          if (e.target.value && customEnd && e.target.value > customEnd) {
+                            setDateError("Start date must be before end date");
+                          } else {
+                            setDateError("");
+                          }
+                        }}
+                        max={customEnd || format(new Date(), "yyyy-MM-dd")}
+                        className="w-40"
+                      />
+                      <span className="text-black">to</span>
+                      <Input
+                        type="date"
+                        value={customEnd}
+                        onChange={(e) => {
+                          setCustomEnd(e.target.value);
+                          if (customStart && e.target.value && customStart > e.target.value) {
+                            setDateError("End date must be after start date");
+                          } else {
+                            setDateError("");
+                          }
+                        }}
+                        min={customStart}
+                        max={format(new Date(), "yyyy-MM-dd")}
+                        className="w-40"
+                      />
+                    </div>
+                    {dateError && (
+                      <p className="text-sm text-red-600">{dateError}</p>
+                    )}
+                  </div>
+                )}
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleResetFilters}
+                >
+                  Reset Filters
+                </Button>
+
+                {/* Restaurant Filter */}
+                <div className="ml-auto">
+                  <select
+                    value={selectedRestaurant}
+                    onChange={(e) => setSelectedRestaurant(e.target.value)}
+                    className="h-11 rounded-lg border-2 border-gray-300 bg-white px-3 text-base font-medium text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="all">All Restaurants</option>
+                    {restaurants.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Summary Cards */}
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Card>
+            <CardContent className="p-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-black">Total Cost</p>
+                  <p className="mt-1 text-3xl font-bold text-black">{formatCurrency(summary.total)}</p>
+                </div>
+                <div className="rounded-xl bg-indigo-50 p-3">
+                  <DollarSign className="h-6 w-6 text-black" />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-black">Paid</p>
+                  <p className="mt-1 text-3xl font-bold text-black">{formatCurrency(summary.totalPaid)}</p>
+                </div>
+                <div className="rounded-xl bg-emerald-50 p-3">
+                  <TrendingUp className="h-6 w-6 text-black" />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-black">Unpaid</p>
+                  <p className="mt-1 text-3xl font-bold text-black">{formatCurrency(summary.totalUnpaid)}</p>
+                </div>
+                <div className="rounded-xl bg-amber-50 p-3">
+                  <AlertTriangle className="h-6 w-6 text-black" />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardContent className="p-6">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm font-medium text-black">Orders</p>
+                  <p className="mt-1 text-3xl font-bold text-black">{summary.paidCount + summary.unpaidCount}</p>
+                </div>
+                <div className="rounded-xl bg-blue-50 p-3">
+                  <ShoppingCart className="h-6 w-6 text-black" />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Orders Table */}
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <CardTitle>{getPeriodLabel()}</CardTitle>
+            {!loading && totalCount > 0 && (
+              <span className="text-sm text-black">                    {totalCount} purchase{totalCount !== 1 ? "s" : ""}
+              </span>
+            )}
+          </CardHeader>
+          <CardContent>
+            {loading ? (
+              <div className="space-y-3">
+                {[...Array(5)].map((_, i) => (
+                  <div key={i} className="h-12 animate-pulse rounded-lg bg-gray-100" />
+                ))}
+              </div>
+            ) : orders.length === 0 ? (
+              <div className="py-12 text-center text-black">
+                <Plus className="mx-auto mb-2 h-8 w-8 text-black" />
+                <p>
+                  {search
+                    ? "No orders match your search."
+                    : "No purchases found. Create your first purchase!"}
+                </p>
+              </div>
+            ) : (
+              <>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Item</TableHead>
+                      <TableHead>Restaurant</TableHead>
+                      <TableHead>Sales Person</TableHead>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Qty</TableHead>
+                      <TableHead>Unit Price</TableHead>
+                      <TableHead>Total</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-center">Type</TableHead>
+                      <TableHead className="text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {orders.map((order) => (
+                      <TableRow key={order.id}>
+                        <TableCell className="font-medium text-black">
+                          {order.item_name}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-1.5">
+                            <Building2 className="h-3.5 w-3.5 text-black" />
+                            <span className="font-medium text-black">{order.restaurant?.name}</span>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-1.5">
+                            <User className="h-3.5 w-3.5 text-black" />
+                            <span className="font-medium text-black">{order.sales_person?.full_name || "—"}</span>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-black">
+                          {formatDate(order.order_date)}
+                        </TableCell>
+                        <TableCell className="text-black">
+                          {Number(order.item_amount)}
+                        </TableCell>
+                        <TableCell className="text-black">
+                          {formatCurrency(Number(order.item_cost_per_amount))}
+                        </TableCell>
+                        <TableCell className="font-semibold text-black">
+                          {formatCurrency(Number(order.amount))}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={order.status === "paid" ? "success" : "warning"}
+                          >
+                            {order.status}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-center">
+                          <Badge variant={order.purchase_type === "catering" ? "info" : "default"}>
+                            {order.purchase_type === "catering" ? "Catering" : "Restaurant"}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right text-black">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => openEditModal(order)}
+                            >
+                              <Edit2 className="h-4 w-4" />
+                            </Button>
+                            {(role === "admin" || order.sales_person_id === userId) && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => handleDelete(order.id)}
+                                className="text-red-500 hover:text-red-700 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+
+                {/* Pagination */}
+                <div className="flex flex-col items-center justify-between gap-3 border-t-2 border-gray-200 px-2 pt-4 sm:flex-row">
+                  <p className="text-sm text-black">
+                    Showing {(currentPage - 1) * pageSize + 1}–
+                    {Math.min(currentPage * pageSize, totalCount)} of{" "}
+                    {totalCount} purchases
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      disabled={currentPage <= 1}
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      Previous
+                    </Button>
+
+                    <div className="hidden sm:flex items-center gap-1">
+                      {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
+                        let pageNum: number;
+                        if (totalPages <= 5) {
+                          pageNum = i + 1;
+                        } else if (currentPage <= 3) {
+                          pageNum = i + 1;
+                        } else if (currentPage >= totalPages - 2) {
+                          pageNum = totalPages - 4 + i;
+                        } else {
+                          pageNum = currentPage - 2 + i;
+                        }
+                        return (
+                          <button
+                            key={pageNum}
+                            onClick={() => setCurrentPage(pageNum)}
+                            className={`flex h-8 w-8 items-center justify-center rounded-lg text-sm font-medium transition-colors ${
+                              currentPage === pageNum
+                                ? "bg-indigo-600 text-black"
+                                : "text-black hover:bg-gray-100"
+                            }`}
+                          >
+                            {pageNum}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <span className="text-sm text-black sm:hidden">
+                      Page {currentPage} of {totalPages}
+                    </span>
+
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      disabled={currentPage >= totalPages}
+                    >
+                      Next
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              </>
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Order Modal */}
+        <Modal
+          isOpen={modalOpen}
+          onClose={() => { setModalOpen(false); resetForm(); }}
+          title={editingOrder ? "Edit Purchase" : "New Purchase"}
+          size="lg"
+        >
+          <div className="space-y-4">
+            {/* Purchase Type Toggle */}
+            <div className="flex items-center gap-3 rounded-xl border-2 border-gray-200 bg-gray-50 p-3">
+              <span className="text-sm font-medium text-black">Purchase Type:</span>
+              <div className="flex gap-1">
+                {([
+                  { value: "restaurant" as const, label: "Restaurant Purchase" },
+                  { value: "catering" as const, label: "Catering Service" },
+                ]).map((tab) => (
+                  <button
+                    key={tab.value}
+                    onClick={() => setFormPurchaseType(tab.value)}
+                    className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-all ${
+                      formPurchaseType === tab.value
+                        ? "bg-indigo-600 text-black shadow-sm"
+                        : "bg-white text-black hover:bg-gray-100"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Select
+                id="restaurant"
+                label="Restaurant"
+                placeholder="Select restaurant"
+                options={restaurantOptions}
+                value={formRestaurant}
+                onChange={(e) => {
+                  setFormRestaurant(e.target.value);
+                  if (formErrors.restaurant) setFormErrors((prev) => ({ ...prev, restaurant: undefined }));
+                }}
+                required
+                error={formErrors.restaurant}
+              />
+              <Select
+                id="sales-person"
+                label="Sales Person"
+                options={salesPersonOptions}
+                value={formSalesPerson}
+                onChange={(e) => {
+                  setFormSalesPerson(e.target.value);
+                  if (formErrors.salesPerson) setFormErrors((prev) => ({ ...prev, salesPerson: undefined }));
+                }}
+                required
+                error={formErrors.salesPerson}
+              />
+            </div>
+
+            <Input
+              id="item-name"
+              label="Item Name"
+              placeholder="e.g. Large Pepperoni Pizza"
+              value={formItem}
+              onChange={(e) => {
+                setFormItem(e.target.value);
+                if (formErrors.item) setFormErrors((prev) => ({ ...prev, item: undefined }));
+              }}
+              required
+              error={formErrors.item}
+            />
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Input
+                id="item-amount"
+                label="Item Amount (Qty)"
+                type="number"
+                step="1"
+                min="0.01"
+                placeholder="e.g. 5"
+                value={formItemAmount}
+                onChange={(e) => {
+                  setFormItemAmount(e.target.value);
+                  if (formErrors.itemAmount) setFormErrors((prev) => ({ ...prev, itemAmount: undefined }));
+                }}
+                required
+                error={formErrors.itemAmount}
+              />
+              <Input
+                id="item-cost-per-amount"
+                label="Cost Per Amount ($)"
+                type="number"
+                step="0.01"
+                min="0"
+                placeholder="0.00"
+                value={formItemCostPerAmount}
+                onChange={(e) => {
+                  setFormItemCostPerAmount(e.target.value);
+                  if (formErrors.itemCostPerAmount) setFormErrors((prev) => ({ ...prev, itemCostPerAmount: undefined }));
+                }}
+                required
+                error={formErrors.itemCostPerAmount}
+              />
+            </div>
+
+            {/* Calculated total */}
+            <div className="rounded-xl border-2 border-gray-200 bg-gray-50 p-4">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium text-black">Total Item Cost</span>
+                <span className="text-xl font-bold text-black">
+                  {formatCurrency(calculatedTotal)}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-black">
+                {formItemAmount || "0"} × ${formItemCostPerAmount || "0.00"} per unit
+              </p>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Select
+                id="status"
+                label="Payment Status"
+                options={[
+                  { value: "paid", label: "Paid" },
+                  { value: "unpaid", label: "Unpaid" },
+                ]}
+                value={formStatus}
+                onChange={(e) => setFormStatus(e.target.value as "paid" | "unpaid")}
+                required
+              />
+              <Input
+                id="order-date"
+                label="Order Date"
+                type="date"
+                value={formDate}
+                onChange={(e) => setFormDate(e.target.value)}
+                required
+              />
+            </div>
+
+            <Input
+              id="notes"
+              label="Notes (optional)"
+              placeholder="Any additional details..."
+              value={formNotes}
+              onChange={(e) => setFormNotes(e.target.value)}
+            />
+
+            {Object.keys(formErrors).length > 0 && (
+              <div className="rounded-lg bg-red-50 p-3 text-sm text-red-600">
+                Please fix the highlighted fields before saving.
+              </div>
+            )}
+
+            <div className="flex justify-end gap-3 pt-4">
+              <Button
+                variant="outline"
+                onClick={() => { setModalOpen(false); resetForm(); }}
+              >
+                Cancel
+              </Button>
+              <Button onClick={handleSave} loading={saving}>
+                {editingOrder ? "Update Purchase" : "Create Purchase"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      </div>
+    </AppShell>
+  );
+}
