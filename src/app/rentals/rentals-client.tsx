@@ -510,6 +510,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
                   <option key={cat} value={cat}>{cat}</option>
                 ))}
               </select>
+            </div>
           </CardContent>
         </Card>
 
