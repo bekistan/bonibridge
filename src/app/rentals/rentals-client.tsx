@@ -256,9 +256,9 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
     } else if (isNaN(parseFloat(formQuantity)) || parseFloat(formQuantity) <= 0) {
       errors.quantity = "Enter a valid positive number";
     }
-    if (!formRentalCost) {
+    if (isAdmin && !formRentalCost) {
       errors.rentalCost = "Rental cost is required";
-    } else if (isNaN(parseFloat(formRentalCost)) || parseFloat(formRentalCost) < 0) {
+    } else if (formRentalCost && (isNaN(parseFloat(formRentalCost)) || parseFloat(formRentalCost) < 0)) {
       errors.rentalCost = "Enter a valid non-negative number";
     }
     if (!formPurpose.trim()) errors.purpose = "Purpose is required";
@@ -315,7 +315,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
 
     setSaving(true);
     const quantity = parseFloat(formQuantity);
-    const rentalCost = parseFloat(formRentalCost);
+    const rentalCost = formRentalCost ? parseFloat(formRentalCost) : 0;
     const totalCost = quantity * rentalCost;
     const rentalDurationDays = parseInt(formRentalDurationDays, 10) || 1;
 
@@ -595,7 +595,9 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
               </div>
 
               <div className="mt-3 flex items-center justify-between text-sm">
-                <span className="font-semibold text-black">{formatCurrency(totalCost)}</span>
+                {isAdmin && (
+                  <span className="font-semibold text-black">{formatCurrency(totalCost)}</span>
+                )}
                 <span className="text-gray-400 group-hover:text-indigo-500 text-xs font-medium">
                   View purposes →
                 </span>
@@ -673,7 +675,9 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
               </div>
 
               <div className="mt-3 flex items-center justify-between text-sm">
-                <span className="font-semibold text-black">{formatCurrency(totalCost)}</span>
+                {isAdmin && (
+                  <span className="font-semibold text-black">{formatCurrency(totalCost)}</span>
+                )}
                 <span className="text-gray-400 group-hover:text-purple-500 text-xs font-medium">
                   View items →
                 </span>
@@ -715,8 +719,8 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
                 <TableHead>Item</TableHead>
                 <TableHead>Rented By</TableHead>
                 <TableHead>Qty</TableHead>
-                <TableHead>Unit Cost</TableHead>
-                <TableHead>Total</TableHead>
+                {isAdmin && <TableHead>Unit Cost</TableHead>}
+                {isAdmin && <TableHead>Total</TableHead>}
                 <TableHead>Rental Date</TableHead>
                 <TableHead>Duration</TableHead>
                 <TableHead>Status</TableHead>
@@ -745,8 +749,8 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
                       </div>
                     </TableCell>
                     <TableCell className="text-black">{Number(item.quantity)}</TableCell>
-                    <TableCell className="text-black">{formatCurrency(Number(item.rental_cost))}</TableCell>
-                    <TableCell className="font-semibold text-black">{formatCurrency(Number(item.total_cost))}</TableCell>
+                    {isAdmin && <TableCell className="text-black">{formatCurrency(Number(item.rental_cost))}</TableCell>}
+                    {isAdmin && <TableCell className="font-semibold text-black">{formatCurrency(Number(item.total_cost))}</TableCell>}
                     <TableCell className="text-black whitespace-nowrap">
                       <div className="flex items-center gap-1">
                         <Calendar className="h-3.5 w-3.5 text-gray-500 shrink-0" />
@@ -915,19 +919,21 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
 
         {/* Summary Cards */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Card>
-            <CardContent className="p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-sm font-medium text-black">Total Cost</p>
-                  <p className="mt-1 text-3xl font-bold text-black">{formatCurrency(summary.totalCost)}</p>
+          {isAdmin && (
+            <Card>
+              <CardContent className="p-6">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-sm font-medium text-black">Total Cost</p>
+                    <p className="mt-1 text-3xl font-bold text-black">{formatCurrency(summary.totalCost)}</p>
+                  </div>
+                  <div className="rounded-xl bg-indigo-50 p-3">
+                    <DollarSign className="h-6 w-6 text-black" />
+                  </div>
                 </div>
-                <div className="rounded-xl bg-indigo-50 p-3">
-                  <DollarSign className="h-6 w-6 text-black" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+          )}
           <Card>
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
@@ -1097,21 +1103,22 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
                 required
                 error={formErrors.quantity}
               />
-              <Input
-                id="rental-cost"
-                label="Cost Per Unit ($)"
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder="0.00"
-                value={formRentalCost}
-                onChange={(e) => {
-                  setFormRentalCost(e.target.value);
-                  if (formErrors.rentalCost) setFormErrors((prev) => ({ ...prev, rentalCost: undefined }));
-                }}
-                required
-                error={formErrors.rentalCost}
-              />
+              {isAdmin && (
+                <Input
+                  id="rental-cost"
+                  label="Cost Per Unit ($)"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="0.00"
+                  value={formRentalCost}
+                  onChange={(e) => {
+                    setFormRentalCost(e.target.value);
+                    if (formErrors.rentalCost) setFormErrors((prev) => ({ ...prev, rentalCost: undefined }));
+                  }}
+                  error={formErrors.rentalCost}
+                />
+              )}
             </div>
 
             {/* Rental Duration */}
@@ -1131,18 +1138,19 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
               error={formErrors.rentalDurationDays}
             />
 
-            {/* Calculated total */}
-            <div className="rounded-xl border-2 border-gray-200 bg-gray-50 p-4">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-black">Total Rental Cost</span>
-                <span className="text-xl font-bold text-black">
-                  {formatCurrency(calculatedTotal)}
-                </span>
+            {isAdmin && (
+              <div className="rounded-xl border-2 border-gray-200 bg-gray-50 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium text-black">Total Rental Cost</span>
+                  <span className="text-xl font-bold text-black">
+                    {formatCurrency(calculatedTotal)}
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-black">
+                  {formQuantity || "0"} × ${formRentalCost || "0.00"} per unit
+                </p>
               </div>
-              <p className="mt-1 text-xs text-black">
-                {formQuantity || "0"} × ${formRentalCost || "0.00"} per unit
-              </p>
-            </div>
+            )}
 
             {/* Status toggle */}
             <div className="flex items-center gap-3 rounded-xl border-2 border-gray-200 bg-gray-50 p-3">

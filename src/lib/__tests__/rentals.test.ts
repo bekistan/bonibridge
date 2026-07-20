@@ -89,9 +89,9 @@ describe("validateRentalForm", () => {
     expect(errors.quantity).toBeUndefined();
   });
 
-  it("requires rental cost", () => {
+  it("accepts empty rental cost (optional)", () => {
     const errors = validateRentalForm({ ...validForm, rentalCost: "" });
-    expect(errors.rentalCost).toBe("Rental cost is required");
+    expect(errors.rentalCost).toBeUndefined();
   });
 
   it("rejects negative rental cost", () => {
@@ -129,12 +129,11 @@ describe("validateRentalForm", () => {
       status: "rented",
       notes: "",
     });
-    expect(Object.keys(errors).length).toBe(7);
+    expect(Object.keys(errors).length).toBe(6);
     expect(errors.storeName).toBeDefined();
     expect(errors.itemName).toBeDefined();
     expect(errors.category).toBeDefined();
     expect(errors.quantity).toBeDefined();
-    expect(errors.rentalCost).toBeDefined();
     expect(errors.purpose).toBeDefined();
     expect(errors.rentedBy).toBeDefined();
   });

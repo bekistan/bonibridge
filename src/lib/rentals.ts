@@ -71,13 +71,13 @@ export function validateRentalForm(formData: RentalFormData): RentalFormErrors {
   ) {
     errors.quantity = "Enter a valid positive number";
   }
-  if (!formData.rentalCost) {
-    errors.rentalCost = "Rental cost is required";
-  } else if (
-    isNaN(parseFloat(formData.rentalCost)) ||
-    parseFloat(formData.rentalCost) < 0
-  ) {
-    errors.rentalCost = "Enter a valid non-negative number";
+  if (formData.rentalCost) {
+    if (
+      isNaN(parseFloat(formData.rentalCost)) ||
+      parseFloat(formData.rentalCost) < 0
+    ) {
+      errors.rentalCost = "Enter a valid non-negative number";
+    }
   }
   if (!formData.purpose.trim()) {
     errors.purpose = "Purpose is required";
@@ -99,7 +99,7 @@ export function buildRentalInsertData(
   formData: RentalFormData
 ): Record<string, unknown> {
   const quantity = parseFloat(formData.quantity);
-  const rentalCost = parseFloat(formData.rentalCost);
+  const rentalCost = formData.rentalCost ? parseFloat(formData.rentalCost) : 0;
   const totalCost = calculateTotalCost(quantity, rentalCost);
 
   return {
