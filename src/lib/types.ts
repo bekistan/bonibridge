@@ -53,6 +53,7 @@ export interface MaterialRental {
   total_cost: number;
   purpose: string;
   rented_by: string;
+  rental_duration_days: number;
   rental_date: string;
   return_date: string | null;
   status: "rented" | "returned";

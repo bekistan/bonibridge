@@ -32,7 +32,7 @@ import {
   Legend,
 } from "recharts";
 import { addDays, format } from "date-fns";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Order, OrderSummary, Restaurant } from "@/lib/types";
 
 interface DashboardClientProps {
@@ -47,92 +47,127 @@ export function DashboardClient({ userId, role, userName, ownedRestaurants }: Da
   const [monthOrders, setMonthOrders] = useState<Order[]>([]);
   const [dailyOrders, setDailyOrders] = useState<Order[]>([]);
   const [recentOrders, setRecentOrders] = useState<(Order & { restaurant?: Restaurant })[]>([]);
+  const [typeCounts, setTypeCounts] = useState({ all: 0, restaurant: 0, catering: 0 });
   const [loading, setLoading] = useState(true);
   const supabase = createClient();
   const { toast } = useToast();
 
+  const [purchaseType, setPurchaseType] = useState<"all" | "restaurant" | "catering">("all");
+  const purchaseTypeRef = useRef(purchaseType);
+  purchaseTypeRef.current = purchaseType;
+
   const ownedRestaurantIds = ownedRestaurants.map((r) => r.id);
   const isOwnerFilterActive = ownedRestaurantIds.length > 0;
 
+  const fetchData = async (pt?: "all" | "restaurant" | "catering") => {
+    const activeType = pt ?? purchaseTypeRef.current;
+    setLoading(true);
+
+    // Build base query with optional owner filter
+    const recentQuery = supabase
+      .from("orders")
+      .select("*, restaurant:restaurants(*)");
+
+    const monthQuery = supabase
+      .from("orders")
+      .select("*, restaurant:restaurants(*)");
+
+    const dailyQuery = supabase
+      .from("orders")
+      .select("*");
+
+    if (isOwnerFilterActive) {
+      recentQuery.in("restaurant_id", ownedRestaurantIds);
+      monthQuery.in("restaurant_id", ownedRestaurantIds);
+      dailyQuery.in("restaurant_id", ownedRestaurantIds);
+    }
+
+    if (activeType !== "all") {
+      recentQuery.eq("purchase_type", activeType);
+      monthQuery.eq("purchase_type", activeType);
+      dailyQuery.eq("purchase_type", activeType);
+    }
+
+    // Get recent orders
+    const { data: orders, error: ordersError } = await recentQuery
+      .order("created_at", { ascending: false })
+      .limit(5);
+
+    if (ordersError) {
+      toast(`Failed to load recent orders: ${ordersError.message}`, "error");
+    } else if (orders) {
+      setRecentOrders(orders as (Order & { restaurant?: Restaurant })[]);
+    }
+
+    // Fetch type counts (unfiltered by purchaseType, for tab badges)
+    const startOfMonth = new Date();
+    startOfMonth.setDate(1);
+    const startOfMonthStr = startOfMonth.toISOString().split("T")[0];
+
+    let countQuery = supabase
+      .from("orders")
+      .select("purchase_type")
+      .gte("order_date", startOfMonthStr);
+
+    if (isOwnerFilterActive) {
+      countQuery.in("restaurant_id", ownedRestaurantIds);
+    }
+
+    countQuery.then(({ data: counts }) => {
+      if (counts) {
+        const restaurant = counts.filter((c) => c.purchase_type === "restaurant").length;
+        const catering = counts.filter((c) => c.purchase_type === "catering").length;
+        setTypeCounts({ all: restaurant + catering, restaurant, catering });
+      }
+    });
+
+    // Get summary for current month
+    const { data: monthOrders, error: monthError } = await monthQuery
+      .gte("order_date", startOfMonthStr);
+
+    if (monthError) {
+      toast(`Failed to load monthly summary: ${monthError.message}`, "error");
+    } else if (monthOrders) {
+      setMonthOrders(monthOrders as Order[]);
+      const totalPaid = monthOrders
+        .filter((o) => o.status === "paid")
+        .reduce((sum, o) => sum + Number(o.amount), 0);
+      const totalUnpaid = monthOrders
+        .filter((o) => o.status === "unpaid")
+        .reduce((sum, o) => sum + Number(o.amount), 0);
+
+      setSummary({
+        totalPaid,
+        totalUnpaid,
+        totalOrders: monthOrders.length,
+        paidCount: monthOrders.filter((o) => o.status === "paid").length,
+        unpaidCount: monthOrders.filter((o) => o.status === "unpaid").length,
+      });
+    }
+
+    // Get daily data for 30-day trend
+    const thirtyDaysAgo = new Date();
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    const { data: dailyData, error: dailyError } = await dailyQuery
+      .gte("order_date", thirtyDaysAgo.toISOString().split("T")[0])
+      .order("order_date", { ascending: false });
+
+    if (dailyError) {
+      toast(`Failed to load daily data: ${dailyError.message}`, "error");
+    } else if (dailyData) {
+      setDailyOrders(dailyData as Order[]);
+    }
+
+    setLoading(false);
+  };
+
+  // Fetch data when purchase type tab changes
   useEffect(() => {
-    const fetchData = async () => {
-      setLoading(true);
+    fetchData(purchaseType);
+  }, [purchaseType]);
 
-      // Build base query with optional owner filter
-      const recentQuery = supabase
-        .from("orders")
-        .select("*, restaurant:restaurants(*)");
-
-      const monthQuery = supabase
-        .from("orders")
-        .select("*, restaurant:restaurants(*)");
-
-      const dailyQuery = supabase
-        .from("orders")
-        .select("*");
-
-      if (isOwnerFilterActive) {
-        recentQuery.in("restaurant_id", ownedRestaurantIds);
-        monthQuery.in("restaurant_id", ownedRestaurantIds);
-        dailyQuery.in("restaurant_id", ownedRestaurantIds);
-      }
-
-      // Get recent orders
-      const { data: orders, error: ordersError } = await recentQuery
-        .order("created_at", { ascending: false })
-        .limit(5);
-
-      if (ordersError) {
-        toast(`Failed to load recent orders: ${ordersError.message}`, "error");
-      } else if (orders) {
-        setRecentOrders(orders as (Order & { restaurant?: Restaurant })[]);
-      }
-
-      // Get summary for current month
-      const startOfMonth = new Date();
-      startOfMonth.setDate(1);
-      const { data: monthOrders, error: monthError } = await monthQuery
-        .gte("order_date", startOfMonth.toISOString().split("T")[0]);
-
-      if (monthError) {
-        toast(`Failed to load monthly summary: ${monthError.message}`, "error");
-      } else if (monthOrders) {
-        setMonthOrders(monthOrders as Order[]);
-        const totalPaid = monthOrders
-          .filter((o) => o.status === "paid")
-          .reduce((sum, o) => sum + Number(o.amount), 0);
-        const totalUnpaid = monthOrders
-          .filter((o) => o.status === "unpaid")
-          .reduce((sum, o) => sum + Number(o.amount), 0);
-
-        setSummary({
-          totalPaid,
-          totalUnpaid,
-          totalOrders: monthOrders.length,
-          paidCount: monthOrders.filter((o) => o.status === "paid").length,
-          unpaidCount: monthOrders.filter((o) => o.status === "unpaid").length,
-        });
-      }
-
-      // Get daily data for 30-day trend
-      const thirtyDaysAgo = new Date();
-      thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-      const { data: dailyData, error: dailyError } = await dailyQuery
-        .gte("order_date", thirtyDaysAgo.toISOString().split("T")[0])
-        .order("order_date", { ascending: false });
-
-      if (dailyError) {
-        toast(`Failed to load daily data: ${dailyError.message}`, "error");
-      } else if (dailyData) {
-        setDailyOrders(dailyData as Order[]);
-      }
-
-      setLoading(false);
-    };
-
-    fetchData();
-
-    // Subscribe to realtime changes
+  // Subscribe to realtime changes (uses ref for latest purchaseType)
+  useEffect(() => {
     const channel = supabase
       .channel("dashboard-changes")
       .on(
@@ -335,6 +370,34 @@ export function DashboardClient({ userId, role, userName, ownedRestaurants }: Da
             </div>
           </div>
         )}
+
+        {/* Purchase Type Tabs */}
+        <div className="flex gap-2 border-b-2 border-gray-200 pb-px">
+          {([
+            { value: "all" as const, label: "All Purchases" },
+            { value: "restaurant" as const, label: "Restaurant" },
+            { value: "catering" as const, label: "Catering" },
+          ]).map((tab) => (
+            <button
+              key={tab.value}
+              onClick={() => setPurchaseType(tab.value)}
+              className={`flex items-center gap-1.5 border-b-2 px-4 py-3 text-sm font-medium transition-colors -mb-[2px] ${
+                purchaseType === tab.value
+                  ? "border-indigo-600 text-black"
+                  : "border-transparent text-black hover:text-black"
+              }`}
+            >
+              {tab.label}
+              <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none ${
+                purchaseType === tab.value
+                  ? "bg-indigo-100 text-indigo-700"
+                  : "bg-gray-200 text-gray-600"
+              }`}>
+                {tab.value === "all" ? typeCounts.all : tab.value === "restaurant" ? typeCounts.restaurant : typeCounts.catering}
+              </span>
+            </button>
+          ))}
+        </div>
 
         {/* Summary Cards */}
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">

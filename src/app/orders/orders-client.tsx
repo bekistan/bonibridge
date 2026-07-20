@@ -134,6 +134,9 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
   // Summary state (totals for the full filtered period)
   const [summary, setSummary] = useState({ totalPaid: 0, totalUnpaid: 0, total: 0, paidCount: 0, unpaidCount: 0 });
 
+  // Type count state (order counts per purchase type, unfiltered by purchaseType)
+  const [typeCounts, setTypeCounts] = useState({ all: 0, restaurant: 0, catering: 0 });
+
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
@@ -295,7 +298,7 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
     } catch {}
   }, [period, dateAnchor, customStart, customEnd, selectedRestaurant, purchaseType]);
 
-  // Fetch orders and summary whenever the page, search, or period filter changes
+  // Fetch orders and summary whenever filters change
   useEffect(() => {
     setLoading(true);
     setCurrentPage(1);
@@ -335,8 +338,31 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
       }
     });
 
+    // Fetch type counts (without purchaseType filter, so tabs show totals)
+    let typeCountQuery = supabase
+      .from("orders")
+      .select("purchase_type")
+      .gte("order_date", start)
+      .lte("order_date", end);
+
+    if (selectedRestaurant !== "all") {
+      typeCountQuery = typeCountQuery.eq("restaurant_id", selectedRestaurant);
+    }
+
+    typeCountQuery.then(({ data: typeData }) => {
+      if (typeData) {
+        const restaurant = typeData.filter((t) => t.purchase_type === "restaurant").length;
+        const catering = typeData.filter((t) => t.purchase_type === "catering").length;
+        setTypeCounts({
+          all: restaurant + catering,
+          restaurant,
+          catering,
+        });
+      }
+    });
+
     fetchOrders(1, search).finally(() => setLoading(false));
-  }, [period, dateAnchor, customStart, customEnd, selectedRestaurant, search]);
+  }, [period, dateAnchor, customStart, customEnd, selectedRestaurant, search, purchaseType]);
 
   const validateForm = (): boolean => {
     const errors: FormErrors = {};
@@ -506,6 +532,10 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
         query = query.eq("restaurant_id", selectedRestaurant);
       }
 
+      if (purchaseType !== "all") {
+        query = query.eq("purchase_type", purchaseType);
+      }
+
       const { data, error } = await query;
 
       if (error) {
@@ -616,13 +646,20 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
             <button
               key={tab.value}
               onClick={() => setPurchaseType(tab.value)}
-              className={`border-b-2 px-4 py-3 text-sm font-medium transition-colors -mb-[2px] ${
+              className={`flex items-center gap-1.5 border-b-2 px-4 py-3 text-sm font-medium transition-colors -mb-[2px] ${
                 purchaseType === tab.value
                   ? "border-indigo-600 text-black"
                   : "border-transparent text-black hover:text-black"
               }`}
             >
               {tab.label}
+              <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none ${
+                purchaseType === tab.value
+                  ? "bg-indigo-100 text-indigo-700"
+                  : "bg-gray-200 text-gray-600"
+              }`}>
+                {tab.value === "all" ? typeCounts.all : tab.value === "restaurant" ? typeCounts.restaurant : typeCounts.catering}
+              </span>
             </button>
           ))}
         </div>

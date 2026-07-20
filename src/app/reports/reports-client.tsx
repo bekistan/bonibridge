@@ -229,6 +229,21 @@ export function ReportsClient({
     return inDateRange && matchesRestaurant && matchesType;
   });
 
+  // Base-filtered orders for tab counts (date + restaurant, but NOT purchase type)
+  const baseForCounts = allOrders.filter((o) => {
+    const { start, end } = getDateRange();
+    const orderDate = new Date(o.order_date);
+    const inDateRange = orderDate >= start && orderDate <= end;
+    const matchesRestaurant =
+      selectedRestaurant === "all" || o.restaurant_id === selectedRestaurant;
+    return inDateRange && matchesRestaurant;
+  });
+  const tabCounts = {
+    all: baseForCounts.length,
+    restaurant: baseForCounts.filter((o) => o.purchase_type === "restaurant").length,
+    catering: baseForCounts.filter((o) => o.purchase_type === "catering").length,
+  };
+
   const computeSummary = (orders: Order[]) => {
     const totalPaid = orders
       .filter((o) => o.status === "paid")
@@ -452,13 +467,20 @@ export function ReportsClient({
             <button
               key={tab.value}
               onClick={() => setPurchaseType(tab.value)}
-              className={`border-b-2 px-4 py-3 text-sm font-medium transition-colors -mb-[2px] ${
+              className={`flex items-center gap-1.5 border-b-2 px-4 py-3 text-sm font-medium transition-colors -mb-[2px] ${
                 purchaseType === tab.value
                   ? "border-indigo-600 text-black"
                   : "border-transparent text-black hover:text-black"
               }`}
             >
               {tab.label}
+              <span className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none ${
+                purchaseType === tab.value
+                  ? "bg-indigo-100 text-indigo-700"
+                  : "bg-gray-200 text-gray-600"
+              }`}>
+                {tab.value === "all" ? tabCounts.all : tab.value === "restaurant" ? tabCounts.restaurant : tabCounts.catering}
+              </span>
             </button>
           ))}
         </div>

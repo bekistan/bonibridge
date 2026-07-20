@@ -29,6 +29,7 @@ describe("validateRentalForm", () => {
     rentedBy: "user-123",
     rentalDate: "2026-07-10",
     returnDate: "",
+    rentalDurationDays: "1",
     status: "rented",
     notes: "",
   };
@@ -124,6 +125,7 @@ describe("validateRentalForm", () => {
       rentedBy: "",
       rentalDate: "",
       returnDate: "",
+      rentalDurationDays: "1",
       status: "rented",
       notes: "",
     });
@@ -171,6 +173,7 @@ describe("buildRentalInsertData", () => {
     rentedBy: "user-123",
     rentalDate: "2026-07-10",
     returnDate: "",
+    rentalDurationDays: "3",
     status: "rented",
     notes: "Handle with care",
   };
@@ -349,10 +352,10 @@ describe("generateRentalCSV", () => {
         total_cost: 10,
         status: "rented",
         purpose: "Test",
-        notes: null,
-      },
-    ];
-    const result = generateRentalCSV(data);
+      notes: undefined,
+    },
+  ];
+  const result = generateRentalCSV(data);
     expect(result.csvContent).toContain(",,");
   });
 });
@@ -648,6 +651,7 @@ describe("createRental", () => {
       rentedBy: "user-123",
       rentalDate: "2026-07-10",
       returnDate: "",
+      rentalDurationDays: "1",
       status: "rented",
       notes: "",
     };
@@ -665,6 +669,7 @@ describe("createRental", () => {
       purpose: "Event",
       rented_by: "user-123",
       rental_date: "2026-07-10",
+      rental_duration_days: 1,
       return_date: null,
       status: "rented",
       notes: "",
@@ -685,6 +690,7 @@ describe("createRental", () => {
       rentedBy: "user-1",
       rentalDate: "2026-07-10",
       returnDate: "",
+      rentalDurationDays: "1",
       status: "rented",
       notes: "",
     };
@@ -715,6 +721,7 @@ describe("updateRental", () => {
       rentedBy: "user-123",
       rentalDate: "2026-07-10",
       returnDate: "2026-07-15",
+      rentalDurationDays: "5",
       status: "returned",
       notes: "Updated notes",
     };
@@ -740,6 +747,7 @@ describe("updateRental", () => {
       rentedBy: "user-1",
       rentalDate: "2026-07-10",
       returnDate: "",
+      rentalDurationDays: "1",
       status: "rented",
       notes: "",
     };

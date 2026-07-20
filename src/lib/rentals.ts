@@ -13,6 +13,7 @@ export interface RentalFormData {
   rentedBy: string;
   rentalDate: string;
   returnDate: string;
+  rentalDurationDays: string;
   status: "rented" | "returned";
   notes: string;
 }
@@ -111,6 +112,7 @@ export function buildRentalInsertData(
     purpose: formData.purpose.trim(),
     rented_by: formData.rentedBy,
     rental_date: formData.rentalDate,
+    rental_duration_days: parseInt(formData.rentalDurationDays, 10) || 1,
     return_date:
       formData.status === "returned"
         ? formData.returnDate || formData.rentalDate

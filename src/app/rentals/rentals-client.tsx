@@ -25,16 +25,18 @@ import {
   Trash2,
   Package,
   User,
-  ChevronLeft,
-  ChevronRight,
   Store,
   ArrowLeftRight,
   DollarSign,
   Download,
   Calendar,
   RotateCcw,
+  Clock,
+  Target,
+  ChevronRight,
+  Building2,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
 import type { MaterialRental, Profile } from "@/lib/types";
 
 interface RentalsClientProps {
@@ -51,7 +53,10 @@ interface FormErrors {
   rentalCost?: string;
   purpose?: string;
   rentedBy?: string;
+  rentalDurationDays?: string;
 }
+
+type DrillView = "stores" | "purposes" | "items";
 
 export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
   const [rentals, setRentals] = useState<
@@ -66,17 +71,16 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
   const [returningId, setReturningId] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<FormErrors>({});
 
+  // Drill-down state
+  const [view, setView] = useState<DrillView>("stores");
+  const [selectedStore, setSelectedStore] = useState<string | null>(null);
+  const [selectedPurpose, setSelectedPurpose] = useState<string | null>(null);
+
   // Filter state
   const [statusFilter, setStatusFilter] = useState<"all" | "rented" | "returned">("all");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [categories, setCategories] = useState<string[]>([]);
-
-  // Pagination state
-  const [currentPage, setCurrentPage] = useState(1);
-  const [totalCount, setTotalCount] = useState(0);
-  const pageSize = 10;
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
   // Summary state
   const [summary, setSummary] = useState({ totalRented: 0, totalReturned: 0, totalCost: 0, activeRentals: 0 });
@@ -91,6 +95,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
   const [formRentedBy, setFormRentedBy] = useState("");
   const [formRentalDate, setFormRentalDate] = useState(new Date().toISOString().split("T")[0]);
   const [formReturnDate, setFormReturnDate] = useState("");
+  const [formRentalDurationDays, setFormRentalDurationDays] = useState("1");
   const [formStatus, setFormStatus] = useState<"rented" | "returned">("rented");
   const [formNotes, setFormNotes] = useState("");
 
@@ -100,42 +105,81 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
   const { toast } = useToast();
   const isAdmin = role === "admin";
 
-  const fetchRentals = async (page: number, term: string) => {
-    const from = (page - 1) * pageSize;
-    const to = from + pageSize - 1;
+  // ─── Derived Data ──────────────────────────────────────────────────────
 
-    let query = supabase
-      .from("material_rentals")
-      .select("*, renter:profiles!material_rentals_rented_by_fkey(*)", {
-        count: "exact",
-      })
-      .order("rental_date", { ascending: sortOrder === "newest" ? false : true })
-      .range(from, to);
+  // Apply filters to rentals
+  const filteredRentals = useMemo(() => {
+    let result = [...rentals];
 
     if (statusFilter !== "all") {
-      query = query.eq("status", statusFilter);
+      result = result.filter((r) => r.status === statusFilter);
     }
-
     if (categoryFilter !== "all") {
-      query = query.eq("category", categoryFilter);
+      result = result.filter((r) => r.category === categoryFilter);
     }
-
-    if (term) {
-      query = query.or(
-        `item_name.ilike.%${term}%,store_name.ilike.%${term}%,purpose.ilike.%${term}%,category.ilike.%${term}%`
+    if (search) {
+      const term = search.toLowerCase();
+      result = result.filter(
+        (r) =>
+          r.item_name.toLowerCase().includes(term) ||
+          r.store_name.toLowerCase().includes(term) ||
+          r.purpose.toLowerCase().includes(term) ||
+          (r.category || "").toLowerCase().includes(term)
       );
     }
 
-    const { data, count, error } = await query;
+    if (sortOrder === "newest") {
+      result.sort((a, b) => new Date(b.rental_date).getTime() - new Date(a.rental_date).getTime());
+    } else {
+      result.sort((a, b) => new Date(a.rental_date).getTime() - new Date(b.rental_date).getTime());
+    }
+
+    return result;
+  }, [rentals, statusFilter, categoryFilter, search, sortOrder]);
+
+  // Group by store
+  const storeGroups = useMemo(() => {
+    const map = new Map<string, (MaterialRental & { renter?: Profile })[]>();
+    for (const r of filteredRentals) {
+      const existing = map.get(r.store_name) || [];
+      existing.push(r);
+      map.set(r.store_name, existing);
+    }
+    return map;
+  }, [filteredRentals]);
+
+  // Within selected store, group by purpose
+  const purposeGroups = useMemo(() => {
+    const storeRentals = selectedStore ? (storeGroups.get(selectedStore) || []) : [];
+    const map = new Map<string, (MaterialRental & { renter?: Profile })[]>();
+    for (const r of storeRentals) {
+      const existing = map.get(r.purpose) || [];
+      existing.push(r);
+      map.set(r.purpose, existing);
+    }
+    return map;
+  }, [storeGroups, selectedStore]);
+
+  // Items for selected store + purpose
+  const purposeItems = useMemo(() => {
+    if (!selectedPurpose) return [];
+    return purposeGroups.get(selectedPurpose) || [];
+  }, [purposeGroups, selectedPurpose]);
+
+  // ─── Data Fetching ─────────────────────────────────────────────────────
+
+  const fetchAllRentals = async () => {
+    let query = supabase
+      .from("material_rentals")
+      .select("*, renter:profiles!material_rentals_rented_by_fkey(*)")
+      .order("rental_date", { ascending: false });
+
+    const { data, error } = await query;
     if (error) {
       toast(`Failed to load rentals: ${error.message}`, "error");
       return [];
     }
-    if (data) {
-      setRentals(data as any);
-      setTotalCount(count || 0);
-    }
-    return data || [];
+    return (data || []) as (MaterialRental & { renter?: Profile })[];
   };
 
   const fetchProfiles = async () => {
@@ -167,33 +211,39 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
     fetchCategories();
   }, []);
 
-  // Fetch rentals and summary whenever filters/page/search change
   useEffect(() => {
     setLoading(true);
 
-    // Fetch summary totals (unpaginated)
-    let summaryQuery = supabase
+    // Fetch summary totals (from ALL rentals, unfiltered for the summary cards)
+    supabase
       .from("material_rentals")
-      .select("total_cost, status");
+      .select("total_cost, status")
+      .then(({ data, error }) => {
+        if (!error && data) {
+          const totalCost = data.reduce((sum, r) => sum + Number(r.total_cost), 0);
+          setSummary({
+            totalRented: data.filter((r) => r.status === "rented").length,
+            totalReturned: data.filter((r) => r.status === "returned").length,
+            totalCost,
+            activeRentals: data.filter((r) => r.status === "rented").length,
+          });
+        }
+      });
 
-    if (statusFilter !== "all") {
-      summaryQuery = summaryQuery.eq("status", statusFilter);
-    }
-
-    summaryQuery.then(({ data, error }) => {
-      if (!error && data) {
-        const totalCost = data.reduce((sum, r) => sum + Number(r.total_cost), 0);
-        setSummary({
-          totalRented: data.filter((r) => r.status === "rented").length,
-          totalReturned: data.filter((r) => r.status === "returned").length,
-          totalCost,
-          activeRentals: data.filter((r) => r.status === "rented").length,
-        });
-      }
+    fetchAllRentals().then((data) => {
+      setRentals(data);
+      setLoading(false);
     });
+  }, []);
 
-    fetchRentals(currentPage, search).finally(() => setLoading(false));
-  }, [statusFilter, categoryFilter, sortOrder, search, currentPage]);
+  // Reset drill-down when filters change
+  useEffect(() => {
+    setView("stores");
+    setSelectedStore(null);
+    setSelectedPurpose(null);
+  }, [statusFilter, categoryFilter, search]);
+
+  // ─── Form Validation ───────────────────────────────────────────────────
 
   const validateForm = (): boolean => {
     const errors: FormErrors = {};
@@ -213,6 +263,11 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
     }
     if (!formPurpose.trim()) errors.purpose = "Purpose is required";
     if (!formRentedBy) errors.rentedBy = "Please select who rented it";
+    if (!formRentalDurationDays) {
+      errors.rentalDurationDays = "Rental duration is required";
+    } else if (isNaN(parseInt(formRentalDurationDays, 10)) || parseInt(formRentalDurationDays, 10) < 1) {
+      errors.rentalDurationDays = "Enter a valid number of days (minimum 1)";
+    }
 
     setFormErrors(errors);
     return Object.keys(errors).length === 0;
@@ -221,15 +276,16 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
   const clearFormErrors = () => setFormErrors({});
 
   const resetForm = () => {
-    setFormStoreName("");
+    setFormStoreName(selectedStore || "");
     setFormItemName("");
     setFormCategory("");
     setFormQuantity("");
     setFormRentalCost("");
-    setFormPurpose("");
+    setFormPurpose(selectedPurpose || "");
     setFormRentedBy(userId);
     setFormRentalDate(new Date().toISOString().split("T")[0]);
     setFormReturnDate("");
+    setFormRentalDurationDays("1");
     setFormStatus("rented");
     setFormNotes("");
     setEditingRental(null);
@@ -247,6 +303,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
     setFormRentedBy(rental.rented_by);
     setFormRentalDate(rental.rental_date);
     setFormReturnDate(rental.return_date || "");
+    setFormRentalDurationDays(rental.rental_duration_days?.toString() || "1");
     setFormStatus(rental.status);
     setFormNotes(rental.notes || "");
     clearFormErrors();
@@ -260,6 +317,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
     const quantity = parseFloat(formQuantity);
     const rentalCost = parseFloat(formRentalCost);
     const totalCost = quantity * rentalCost;
+    const rentalDurationDays = parseInt(formRentalDurationDays, 10) || 1;
 
     const rentalData = {
       store_name: formStoreName.trim(),
@@ -272,6 +330,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
       rented_by: formRentedBy,
       rental_date: formRentalDate,
       return_date: formStatus === "returned" ? (formReturnDate || formRentalDate) : null,
+      rental_duration_days: rentalDurationDays,
       status: formStatus,
       notes: formNotes,
     };
@@ -289,11 +348,6 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
       }
 
       toast("Rental updated successfully", "success");
-      setSaving(false);
-      setModalOpen(false);
-      resetForm();
-      fetchCategories();
-      fetchRentals(currentPage, search);
     } else {
       const { error } = await supabase.from("material_rentals").insert(rentalData);
 
@@ -304,12 +358,16 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
       }
 
       toast("Rental created successfully", "success");
-      setSaving(false);
-      setModalOpen(false);
-      resetForm();
-      fetchCategories();
-      setCurrentPage(1);
     }
+
+    setSaving(false);
+    setModalOpen(false);
+    resetForm();
+    fetchCategories();
+
+    // Refresh data
+    const freshData = await fetchAllRentals();
+    setRentals(freshData);
   };
 
   const handleMarkReturned = async (rental: MaterialRental) => {
@@ -318,10 +376,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
 
     const { error } = await supabase
       .from("material_rentals")
-      .update({
-        status: "returned",
-        return_date: today,
-      })
+      .update({ status: "returned", return_date: today })
       .eq("id", rental.id);
 
     setReturningId(null);
@@ -333,7 +388,9 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
 
     toast(`"${rental.item_name}" marked as returned.`, "success");
     fetchCategories();
-    fetchRentals(currentPage, search);
+
+    const freshData = await fetchAllRentals();
+    setRentals(freshData);
   };
 
   const handleDelete = async (id: string) => {
@@ -346,30 +403,21 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
     }
 
     toast("Rental deleted successfully", "success");
-
     fetchCategories();
 
-    if (rentals.length <= 1 && currentPage > 1) {
-      setCurrentPage((p) => p - 1);
-    } else {
-      fetchRentals(currentPage, search);
-    }
+    const freshData = await fetchAllRentals();
+    setRentals(freshData);
   };
 
   const handleExportCSV = async () => {
     try {
       toast("Preparing export...", "info");
 
-      let query = supabase
+      const { data, error } = await supabase
         .from("material_rentals")
         .select("*, renter:profiles!material_rentals_rented_by_fkey(*)")
         .order("rental_date", { ascending: false });
 
-      if (statusFilter !== "all") {
-        query = query.eq("status", statusFilter);
-      }
-
-      const { data, error } = await query;
       if (error) {
         toast(`Failed to export: ${error.message}`, "error");
         return;
@@ -380,7 +428,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
         return;
       }
 
-      const headers = ["Item", "Store", "Category", "Rented By", "Rental Date", "Return Date", "Quantity", "Unit Cost", "Total Cost", "Status", "Purpose", "Notes"];
+      const headers = ["Item", "Store", "Category", "Rented By", "Rental Date", "Return Date", "Duration (Days)", "Quantity", "Unit Cost", "Total Cost", "Status", "Purpose", "Notes"];
       const rows = data.map((o: any) => [
         `"${(o.item_name || "").replace(/"/g, '""')}"`,
         `"${(o.store_name || "").replace(/"/g, '""')}"`,
@@ -388,6 +436,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
         `"${(o.renter?.full_name || "").replace(/"/g, '""')}"`,
         o.rental_date,
         o.return_date || "",
+        o.rental_duration_days || 1,
         Number(o.quantity),
         Number(o.rental_cost),
         Number(o.total_cost),
@@ -402,11 +451,11 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
 
       const summaryRows = [
         [],
-        ["Summary", "", "", "", "", "", "", "", "", "", ""],
-        [`"Total Rentals"`, `"${data.length}"`, "", "", "", "", "", "", "", "", ""],
-        [`"Active (Rented)"`, `"${rentedCount}"`, "", "", "", "", "", "", "", "", ""],
-        [`"Returned"`, `"${returnedCount}"`, "", "", "", "", "", "", "", "", ""],
-        [`"Total Cost"`, `"${formatCurrency(totalCost)}"`, "", "", "", "", "", "", "", "", ""],
+        ["Summary", "", "", "", "", "", "", "", "", "", "", "", ""],
+        [`"Total Rentals"`, `"${data.length}"`, "", "", "", "", "", "", "", "", "", "", ""],
+        [`"Active (Rented)"`, `"${rentedCount}"`, "", "", "", "", "", "", "", "", "", "", ""],
+        [`"Returned"`, `"${returnedCount}"`, "", "", "", "", "", "", "", "", "", "", ""],
+        [`"Total Cost"`, `"${formatCurrency(totalCost)}"`, "", "", "", "", "", "", "", "", "", "", ""],
       ];
 
       const csvContent = "\uFEFF" + [headers.join(","), ...rows.map((r) => r.join(",")), ...summaryRows.map((r) => r.join(","))].join("\n");
@@ -431,6 +480,355 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
     label: `${p.full_name || p.email} (${p.role})`,
   }));
 
+  // Helper to compute rental duration text
+  const getDurationText = (rental: MaterialRental): string => {
+    const days = rental.rental_duration_days || 1;
+    return `${days} day${days !== 1 ? "s" : ""}`;
+  };
+
+  const getActualRentalDays = (rental: MaterialRental): number => {
+    const end = rental.return_date ? new Date(rental.return_date) : new Date();
+    const start = new Date(rental.rental_date);
+    return Math.max(1, Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1);
+  };
+
+  // ─── Breadcrumb ────────────────────────────────────────────────────────
+
+  const Breadcrumb = () => (
+    <nav className="flex items-center gap-1.5 text-sm text-black mb-4">
+      <button
+        onClick={() => { setView("stores"); setSelectedStore(null); setSelectedPurpose(null); }}
+        className="flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-gray-100 transition-colors font-medium"
+      >
+        <Building2 className="h-4 w-4" />
+        All Stores
+      </button>
+      {selectedStore && (
+        <>
+          <ChevronRight className="h-4 w-4 text-gray-400" />
+          <button
+            onClick={() => { setView("purposes"); setSelectedPurpose(null); }}
+            className={`rounded-lg px-2 py-1 transition-colors font-medium ${
+              view === "purposes" || view === "items"
+                ? "hover:bg-gray-100"
+                : ""
+            }`}
+          >
+            {selectedStore}
+          </button>
+        </>
+      )}
+      {selectedPurpose && (
+        <>
+          <ChevronRight className="h-4 w-4 text-gray-400" />
+          <span className="rounded-lg px-2 py-1 font-medium text-indigo-600">
+            {selectedPurpose}
+          </span>
+        </>
+      )}
+    </nav>
+  );
+
+  // ─── Render: Stores Level ──────────────────────────────────────────────
+
+  const renderStoresView = () => {
+    const storeEntries = Array.from(storeGroups.entries());
+    if (storeEntries.length === 0) {
+      return (
+        <div className="py-16 text-center text-black">
+          <Building2 className="mx-auto mb-3 h-12 w-12 text-gray-300" />
+          <p className="text-lg font-medium">
+            {search
+              ? "No stores match your filters."
+              : "No rental records yet."}
+          </p>
+          <p className="mt-1 text-sm text-gray-500">
+            Create your first rental to get started.
+          </p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {storeEntries.map(([storeName, items]) => {
+          const rented = items.filter((i) => i.status === "rented").length;
+          const returned = items.filter((i) => i.status === "returned").length;
+          const totalCost = items.reduce((sum, i) => sum + Number(i.total_cost), 0);
+          const purposes = new Set(items.map((i) => i.purpose)).size;
+
+          return (
+            <button
+              key={storeName}
+              onClick={() => {
+                setSelectedStore(storeName);
+                setView("purposes");
+              }}
+              className="group text-left w-full rounded-xl border-2 border-gray-200 bg-white p-5 transition-all hover:border-indigo-300 hover:shadow-lg hover:-translate-y-0.5"
+            >
+              <div className="flex items-start justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="rounded-xl bg-indigo-50 p-3 transition-colors group-hover:bg-indigo-100">
+                    <Store className="h-6 w-6 text-indigo-600" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold text-black">{storeName}</h3>
+                    <p className="text-sm text-gray-500">{items.length} item{items.length !== 1 ? "s" : ""}</p>
+                  </div>
+                </div>
+                <ChevronRight className="h-5 w-5 text-gray-300 transition-colors group-hover:text-indigo-500" />
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1">
+                  <div className="h-2 w-2 rounded-full bg-amber-500" />
+                  <span className="text-xs font-semibold text-amber-700">{rented} Active</span>
+                </div>
+                <div className="flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1">
+                  <div className="h-2 w-2 rounded-full bg-emerald-500" />
+                  <span className="text-xs font-semibold text-emerald-700">{returned} Returned</span>
+                </div>
+                <div className="flex items-center gap-1.5 rounded-lg bg-purple-50 px-2.5 py-1">
+                  <Target className="h-3 w-3 text-purple-600" />
+                  <span className="text-xs font-semibold text-purple-700">{purposes} Purpose{purposes !== 1 ? "s" : ""}</span>
+                </div>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between text-sm">
+                <span className="font-semibold text-black">{formatCurrency(totalCost)}</span>
+                <span className="text-gray-400 group-hover:text-indigo-500 text-xs font-medium">
+                  View purposes →
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // ─── Render: Purposes Level ────────────────────────────────────────────
+
+  const renderPurposesView = () => {
+    const purposeEntries = Array.from(purposeGroups.entries());
+    if (purposeEntries.length === 0) {
+      return (
+        <div className="py-12 text-center text-black">
+          <Target className="mx-auto mb-3 h-10 w-10 text-gray-300" />
+          <p>No purposes found for this store.</p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="grid gap-4 sm:grid-cols-2">
+        {purposeEntries.map(([purpose, items]) => {
+          const rented = items.filter((i) => i.status === "rented").length;
+          const returned = items.filter((i) => i.status === "returned").length;
+          const totalCost = items.reduce((sum, i) => sum + Number(i.total_cost), 0);
+          const itemNames = [...new Set(items.map((i) => i.item_name))];
+
+          return (
+            <button
+              key={purpose}
+              onClick={() => {
+                setSelectedPurpose(purpose);
+                setView("items");
+              }}
+              className="group text-left w-full rounded-xl border-2 border-gray-200 bg-white p-5 transition-all hover:border-indigo-300 hover:shadow-lg hover:-translate-y-0.5"
+            >
+              <div className="flex items-start justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="rounded-xl bg-purple-50 p-3 transition-colors group-hover:bg-purple-100">
+                    <Target className="h-6 w-6 text-purple-600" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <h3 className="text-lg font-bold text-black break-words">{purpose}</h3>
+                    <p className="text-sm text-gray-500">{items.length} item{items.length !== 1 ? "s" : ""}</p>
+                  </div>
+                </div>
+                <ChevronRight className="h-5 w-5 text-gray-300 transition-colors group-hover:text-purple-500 shrink-0" />
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1">
+                  <div className="h-2 w-2 rounded-full bg-amber-500" />
+                  <span className="text-xs font-semibold text-amber-700">{rented} Active</span>
+                </div>
+                <div className="flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1">
+                  <div className="h-2 w-2 rounded-full bg-emerald-500" />
+                  <span className="text-xs font-semibold text-emerald-700">{returned} Returned</span>
+                </div>
+              </div>
+
+              <div className="mt-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {itemNames.slice(0, 4).map((name) => (
+                    <Badge key={name} variant="info">{name}</Badge>
+                  ))}
+                  {itemNames.length > 4 && (
+                    <Badge variant="info">+{itemNames.length - 4} more</Badge>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between text-sm">
+                <span className="font-semibold text-black">{formatCurrency(totalCost)}</span>
+                <span className="text-gray-400 group-hover:text-purple-500 text-xs font-medium">
+                  View items →
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // ─── Render: Items Level (Table) ───────────────────────────────────────
+
+  const renderItemsView = () => {
+    if (purposeItems.length === 0) {
+      return (
+        <div className="py-12 text-center text-black">
+          <Package className="mx-auto mb-3 h-10 w-10 text-gray-300" />
+          <p>No items found for this purpose.</p>
+        </div>
+      );
+    }
+
+    return (
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle className="flex items-center gap-2">
+            <Package className="h-5 w-5" />
+            Items for "{selectedPurpose}"
+          </CardTitle>
+          <span className="text-sm text-black">
+            {purposeItems.length} item{purposeItems.length !== 1 ? "s" : ""}
+          </span>
+        </CardHeader>
+        <CardContent className="p-0 sm:p-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Item</TableHead>
+                <TableHead>Rented By</TableHead>
+                <TableHead>Qty</TableHead>
+                <TableHead>Unit Cost</TableHead>
+                <TableHead>Total</TableHead>
+                <TableHead>Rental Date</TableHead>
+                <TableHead>Duration</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {purposeItems.map((item) => {
+                const actualDays = getActualRentalDays(item);
+                const isOverdue = item.status === "rented" && actualDays > (item.rental_duration_days || 1);
+
+                return (
+                  <TableRow key={item.id}>
+                    <TableCell>
+                      <div className="flex flex-col">
+                        <span className="font-medium text-black">{item.item_name}</span>
+                        {item.category && (
+                          <span className="text-xs text-gray-500">{item.category}</span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1.5">
+                        <User className="h-3.5 w-3.5 text-black shrink-0" />
+                        <span className="text-black">{item.renter?.full_name || "—"}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-black">{Number(item.quantity)}</TableCell>
+                    <TableCell className="text-black">{formatCurrency(Number(item.rental_cost))}</TableCell>
+                    <TableCell className="font-semibold text-black">{formatCurrency(Number(item.total_cost))}</TableCell>
+                    <TableCell className="text-black whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        <Calendar className="h-3.5 w-3.5 text-gray-500 shrink-0" />
+                        {formatDate(item.rental_date)}
+                      </div>
+                      {item.return_date && (
+                        <div className="flex items-center gap-1 text-xs text-gray-500 mt-0.5">
+                          <RotateCcw className="h-3 w-3 shrink-0" />
+                          Return: {formatDate(item.return_date)}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex flex-col">
+                        <span className="flex items-center gap-1 font-medium text-indigo-700 whitespace-nowrap">
+                          <Clock className="h-3.5 w-3.5" />
+                          {getDurationText(item)}
+                        </span>
+                        {actualDays && (
+                          <span className="text-xs text-gray-500">
+                            Actual: {actualDays}d
+                          </span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant={item.status === "returned" ? "success" : "warning"}>
+                          {item.status === "returned" ? "Returned" : "Rented"}
+                        </Badge>
+                        {isOverdue && (
+                          <span className="inline-flex items-center rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700 whitespace-nowrap">
+                            Overdue
+                          </span>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <div className="flex items-center justify-end gap-1">
+                        {item.status === "rented" && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleMarkReturned(item)}
+                            loading={returningId === item.id}
+                            className="bg-emerald-50 border-emerald-300 text-black hover:bg-emerald-100 hover:border-emerald-400"
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">Return</span>
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => openEditModal(item)}
+                        >
+                          <Edit2 className="h-4 w-4" />
+                        </Button>
+                        {(isAdmin || item.rented_by === userId) && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => handleDelete(item.id)}
+                            className="text-red-500 hover:text-red-700 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        )}
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    );
+  };
+
+  // ─── Main Render ───────────────────────────────────────────────────────
+
   return (
     <AppShell userRole={role} userName={userName}>
       <div className="space-y-6">
@@ -441,10 +839,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
             <input
               placeholder="Search by item, store, or purpose..."
               value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setCurrentPage(1);
-              }}
+              onChange={(e) => setSearch(e.target.value)}
               className="h-11 w-full rounded-lg border-2 border-gray-300 bg-white pl-10 pr-4 text-base font-medium text-black placeholder:text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
@@ -469,7 +864,7 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
           ]).map((tab) => (
             <button
               key={tab.value}
-              onClick={() => { setStatusFilter(tab.value); setCurrentPage(1); }}
+              onClick={() => { setStatusFilter(tab.value); }}
               className={`border-b-2 px-4 py-3 text-sm font-medium transition-colors -mb-[2px] ${
                 statusFilter === tab.value
                   ? "border-indigo-600 text-black"
@@ -495,21 +890,25 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
                 <option value="oldest">Oldest First</option>
               </select>
 
-              <span className="ml-2 text-sm text-black">
-                {totalCount} record{totalCount !== 1 ? "s" : ""}
-              </span>
+              {view === "stores" && (
+                <>
+                  <span className="ml-2 text-sm text-black">
+                    {filteredRentals.length} record{filteredRentals.length !== 1 ? "s" : ""}
+                  </span>
 
-              <span className="text-sm font-medium text-black ml-4">Category:</span>
-              <select
-                value={categoryFilter}
-                onChange={(e) => { setCategoryFilter(e.target.value); setCurrentPage(1); }}
-                className="h-10 rounded-lg border-2 border-gray-300 bg-white px-3 text-sm font-medium text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              >
-                <option value="all">All Categories</option>
-                {categories.map((cat) => (
-                  <option key={cat} value={cat}>{cat}</option>
-                ))}
-              </select>
+                  <span className="text-sm font-medium text-black ml-4">Category:</span>
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => { setCategoryFilter(e.target.value); }}
+                    className="h-10 rounded-lg border-2 border-gray-300 bg-white px-3 text-sm font-medium text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  >
+                    <option value="all">All Categories</option>
+                    {categories.map((cat) => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                </>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -570,202 +969,42 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
           </Card>
         </div>
 
-        {/* Rentals Table */}
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle>Rental Records</CardTitle>
-            {!loading && totalCount > 0 && (
-              <span className="text-sm text-black">
-                {totalCount} record{totalCount !== 1 ? "s" : ""}
-              </span>
-            )}
-          </CardHeader>
-          <CardContent>
-            {loading ? (
-              <div className="space-y-3">
+        {/* Drill-down Content */}
+        {loading ? (
+          <Card>
+            <CardContent>
+              <div className="space-y-3 py-6">
                 {[...Array(5)].map((_, i) => (
                   <div key={i} className="h-12 animate-pulse rounded-lg bg-gray-100" />
                 ))}
               </div>
-            ) : rentals.length === 0 ? (
-              <div className="py-12 text-center text-black">
-                <Package className="mx-auto mb-2 h-8 w-8 text-black" />
-                <p>
-                  {search
-                    ? "No rentals match your search."
-                    : "No rental records found. Create your first rental!"}
-                </p>
+            </CardContent>
+          </Card>
+        ) : rentals.length === 0 ? (
+          <Card>
+            <CardContent>
+              <div className="py-16 text-center text-black">
+                <Package className="mx-auto mb-3 h-12 w-12 text-gray-300" />
+                <p className="text-lg font-medium">No rental records found.</p>
+                <p className="mt-1 text-sm text-gray-500">Create your first rental to get started!</p>
+                <Button
+                  className="mt-4"
+                  onClick={() => { resetForm(); setModalOpen(true); }}
+                >
+                  <Plus className="h-4 w-4" />
+                  New Rental
+                </Button>
               </div>
-            ) : (
-              <>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Item</TableHead>
-                      <TableHead>Store</TableHead>
-                      <TableHead>Category</TableHead>
-                      <TableHead>Rented By</TableHead>
-                      <TableHead>Rental Date</TableHead>
-                      <TableHead>Return Date</TableHead>
-                      <TableHead>Qty</TableHead>
-                      <TableHead>Total Cost</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Purpose</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {rentals.map((rental) => (
-                      <TableRow key={rental.id}>
-                        <TableCell className="font-medium text-black">
-                          {rental.item_name}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-1.5">
-                            <Store className="h-3.5 w-3.5 text-black" />
-                            <span className="font-medium text-black">{rental.store_name}</span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          {rental.category ? (
-                            <Badge variant="info">{rental.category}</Badge>
-                          ) : (
-                            <span className="text-sm text-black">—</span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-1.5">
-                            <User className="h-3.5 w-3.5 text-black" />
-                            <span className="font-medium text-black">{rental.renter?.full_name || "—"}</span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-black">
-                          {formatDate(rental.rental_date)}
-                        </TableCell>
-                        <TableCell className="text-black">
-                          {rental.return_date ? formatDate(rental.return_date) : "—"}
-                        </TableCell>
-                        <TableCell className="text-black">
-                          {Number(rental.quantity)}
-                        </TableCell>
-                        <TableCell className="font-semibold text-black">
-                          {formatCurrency(Number(rental.total_cost))}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={rental.status === "returned" ? "success" : "warning"}
-                          >
-                            {rental.status === "returned" ? "Returned" : "Rented"}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <span className="text-sm text-black max-w-[120px] truncate block" title={rental.purpose}>
-                            {rental.purpose || "—"}
-                          </span>
-                        </TableCell>
-                        <TableCell className="text-right text-black">
-                          <div className="flex items-center justify-end gap-1">
-                            {rental.status === "rented" && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => handleMarkReturned(rental)}
-                                loading={returningId === rental.id}
-                                className="bg-emerald-50 border-emerald-300 text-black hover:bg-emerald-100 hover:border-emerald-400"
-                              >
-                                <RotateCcw className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline">Return</span>
-                              </Button>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => openEditModal(rental)}
-                            >
-                              <Edit2 className="h-4 w-4" />
-                            </Button>
-                            {(isAdmin || rental.rented_by === userId) && (
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => handleDelete(rental.id)}
-                                className="text-red-500 hover:text-red-700 hover:bg-red-50"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-
-                {/* Pagination */}
-                <div className="flex flex-col items-center justify-between gap-3 border-t-2 border-gray-200 px-2 pt-4 sm:flex-row">
-                  <p className="text-sm text-black">
-                    Showing {(currentPage - 1) * pageSize + 1}–
-                    {Math.min(currentPage * pageSize, totalCount)} of{" "}
-                    {totalCount} records
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                      disabled={currentPage <= 1}
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                      Previous
-                    </Button>
-
-                    <div className="hidden sm:flex items-center gap-1">
-                      {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
-                        let pageNum: number;
-                        if (totalPages <= 5) {
-                          pageNum = i + 1;
-                        } else if (currentPage <= 3) {
-                          pageNum = i + 1;
-                        } else if (currentPage >= totalPages - 2) {
-                          pageNum = totalPages - 4 + i;
-                        } else {
-                          pageNum = currentPage - 2 + i;
-                        }
-                        return (
-                          <button
-                            key={pageNum}
-                            onClick={() => setCurrentPage(pageNum)}
-                            className={`flex h-8 w-8 items-center justify-center rounded-lg text-sm font-medium transition-colors ${
-                              currentPage === pageNum
-                                ? "bg-indigo-600 text-black"
-                                : "text-black hover:bg-gray-100"
-                            }`}
-                          >
-                            {pageNum}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <span className="text-sm text-black sm:hidden">
-                      Page {currentPage} of {totalPages}
-                    </span>
-
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                      disabled={currentPage >= totalPages}
-                    >
-                      Next
-                      <ChevronRight className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        ) : (
+          <>
+            <Breadcrumb />
+            {view === "stores" && renderStoresView()}
+            {view === "purposes" && renderPurposesView()}
+            {view === "items" && renderItemsView()}
+          </>
+        )}
 
         {/* Rental Modal */}
         <Modal
@@ -874,6 +1113,23 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
                 error={formErrors.rentalCost}
               />
             </div>
+
+            {/* Rental Duration */}
+            <Input
+              id="rental-duration"
+              label="Rental Duration (Days)"
+              type="number"
+              step="1"
+              min="1"
+              placeholder="e.g. 3"
+              value={formRentalDurationDays}
+              onChange={(e) => {
+                setFormRentalDurationDays(e.target.value);
+                if (formErrors.rentalDurationDays) setFormErrors((prev) => ({ ...prev, rentalDurationDays: undefined }));
+              }}
+              required
+              error={formErrors.rentalDurationDays}
+            />
 
             {/* Calculated total */}
             <div className="rounded-xl border-2 border-gray-200 bg-gray-50 p-4">
