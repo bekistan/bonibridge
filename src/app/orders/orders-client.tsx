@@ -33,6 +33,8 @@ import {
   ShoppingCart,
   Download,
   ChevronRight as ChevronRightIcon,
+  List,
+  X,
 } from "lucide-react";
 import { useEffect, useState, useMemo } from "react";
 import type { Order, Restaurant, Profile } from "@/lib/types";
@@ -134,6 +136,17 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
 
   // Type count state (order counts per purchase type, unfiltered by purchaseType)
   const [typeCounts, setTypeCounts] = useState({ all: 0, restaurant: 0, catering: 0 });
+
+  // Bulk order state
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkFormRestaurant, setBulkFormRestaurant] = useState("");
+  const [bulkFormSalesPerson, setBulkFormSalesPerson] = useState("");
+  const [bulkFormPurchaseType, setBulkFormPurchaseType] = useState<"restaurant" | "catering">("restaurant");
+  const [bulkFormDate, setBulkFormDate] = useState(new Date().toISOString().split("T")[0]);
+  const [bulkRows, setBulkRows] = useState<{ itemName: string; itemAmount: string; itemCostPerAmount: string; status: "paid" | "unpaid" }[]>([
+    { itemName: "", itemAmount: "", itemCostPerAmount: "", status: "unpaid" },
+  ]);
 
   // Form state
   const [formRestaurant, setFormRestaurant] = useState("");
@@ -595,6 +608,77 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
     }
   };
 
+  const handleBulkSave = async () => {
+    // Validate at least one row has data
+    const validRows = bulkRows.filter((r) => r.itemName.trim() && r.itemAmount && r.itemCostPerAmount);
+    if (validRows.length === 0) {
+      toast("Add at least one item with name, qty, and price.", "error");
+      return;
+    }
+    if (!bulkFormRestaurant) {
+      toast("Please select a restaurant.", "error");
+      return;
+    }
+    if (!bulkFormSalesPerson) {
+      toast("Please select a sales person.", "error");
+      return;
+    }
+
+    setBulkSaving(true);
+    const orderRows = validRows.map((r) => ({
+      restaurant_id: bulkFormRestaurant,
+      item_name: r.itemName.trim(),
+      item_amount: parseFloat(r.itemAmount),
+      item_cost_per_amount: parseFloat(r.itemCostPerAmount),
+      amount: parseFloat(r.itemAmount || "0") * parseFloat(r.itemCostPerAmount || "0"),
+      status: r.status,
+      order_date: bulkFormDate,
+      notes: "",
+      sales_person_id: bulkFormSalesPerson,
+      purchase_type: bulkFormPurchaseType,
+    }));
+
+    const { error } = await supabase.from("orders").insert(orderRows);
+    setBulkSaving(false);
+
+    if (error) {
+      toast(`Failed to save orders: ${error.message}`, "error");
+      return;
+    }
+
+    toast(`${orderRows.length} purchase${orderRows.length !== 1 ? "s" : ""} created successfully!`, "success");
+    setBulkModalOpen(false);
+    setBulkRows([{ itemName: "", itemAmount: "", itemCostPerAmount: "", status: "unpaid" }]);
+
+    const freshData = await fetchAllOrders();
+    setOrders(freshData);
+  };
+
+  const resetBulkForm = () => {
+    setBulkFormRestaurant(selectedRestaurantId || "");
+    setBulkFormSalesPerson(userId);
+    setBulkFormPurchaseType("restaurant");
+    setBulkFormDate(new Date().toISOString().split("T")[0]);
+    setBulkRows([{ itemName: "", itemAmount: "", itemCostPerAmount: "", status: "unpaid" }]);
+  };
+
+  const addBulkRow = () => {
+    setBulkRows([...bulkRows, { itemName: "", itemAmount: "", itemCostPerAmount: "", status: "unpaid" }]);
+  };
+
+  const removeBulkRow = (index: number) => {
+    if (bulkRows.length <= 1) return;
+    setBulkRows(bulkRows.filter((_, i) => i !== index));
+  };
+
+  const updateBulkRow = (index: number, field: keyof typeof bulkRows[0], value: string) => {
+    setBulkRows((prev) =>
+      prev.map((row, i) =>
+        i === index ? { ...row, [field]: field === "status" ? (value as "paid" | "unpaid") : value } : row
+      )
+    );
+  };
+
   const restaurantOptions = restaurants.map((r) => ({
     value: r.id,
     label: r.name,
@@ -844,6 +928,10 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
             <Button variant="outline" onClick={handleExportCSV}>
               <Download className="h-4 w-4" />
               Export CSV
+            </Button>
+            <Button variant="outline" onClick={() => { resetBulkForm(); setBulkModalOpen(true); }}>
+              <List className="h-4 w-4" />
+              Bulk Purchase
             </Button>
             <Button onClick={() => { resetForm(); setModalOpen(true); }}>
               <Plus className="h-4 w-4" />
@@ -1244,6 +1332,171 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
               </Button>
               <Button onClick={handleSave} loading={saving}>
                 {editingOrder ? "Update Purchase" : "Create Purchase"}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+
+        {/* Bulk Order Modal */}
+        <Modal
+          isOpen={bulkModalOpen}
+          onClose={() => { setBulkModalOpen(false); resetBulkForm(); }}
+          title="Bulk Purchase"
+          size="lg"
+        >
+          <div className="space-y-5">
+            {/* Fixed Fields */}
+            <div className="rounded-xl border-2 border-gray-200 bg-gray-50 p-4 space-y-4">
+              <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Order Details (applied to all items)</p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Select
+                  id="bulk-restaurant"
+                  label="Restaurant"
+                  placeholder="Select restaurant"
+                  options={restaurantOptions}
+                  value={bulkFormRestaurant}
+                  onChange={(e) => setBulkFormRestaurant(e.target.value)}
+                  required
+                />
+                <Select
+                  id="bulk-sales-person"
+                  label="Sales Person"
+                  options={salesPersonOptions}
+                  value={bulkFormSalesPerson}
+                  onChange={(e) => setBulkFormSalesPerson(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="flex items-center gap-3">
+                  <span className="text-sm font-medium text-black whitespace-nowrap">Type:</span>
+                  <div className="flex gap-1">
+                    {([
+                      { value: "restaurant" as const, label: "Restaurant" },
+                      { value: "catering" as const, label: "Catering" },
+                    ]).map((tab) => (
+                      <button
+                        key={tab.value}
+                        onClick={() => setBulkFormPurchaseType(tab.value)}
+                        className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-all ${
+                          bulkFormPurchaseType === tab.value
+                            ? "bg-indigo-600 text-black shadow-sm"
+                            : "bg-white text-black hover:bg-gray-100"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <Input
+                  id="bulk-date"
+                  label="Order Date"
+                  type="date"
+                  value={bulkFormDate}
+                  onChange={(e) => setBulkFormDate(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+
+            {/* Item Rows */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Items</p>
+                <span className="text-xs text-gray-400">{bulkRows.length} item{bulkRows.length !== 1 ? "s" : ""}</span>
+              </div>
+
+              {bulkRows.map((row, index) => (
+                <div key={index} className="flex items-end gap-2 rounded-xl border-2 border-gray-200 bg-white p-3 transition-all hover:border-indigo-200">
+                  <div className="flex-1 min-w-0">
+                    <label className="mb-1 block text-xs font-medium text-gray-500">Item</label>
+                    <input
+                      placeholder="e.g. Pizza"
+                      value={row.itemName}
+                      onChange={(e) => updateBulkRow(index, "itemName", e.target.value)}
+                      className="h-10 w-full rounded-lg border-2 border-gray-300 bg-white px-3 text-sm font-medium text-black placeholder:text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="w-20">
+                    <label className="mb-1 block text-xs font-medium text-gray-500">Qty</label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="0.01"
+                      placeholder="5"
+                      value={row.itemAmount}
+                      onChange={(e) => updateBulkRow(index, "itemAmount", e.target.value)}
+                      className="h-10 w-full rounded-lg border-2 border-gray-300 bg-white px-3 text-sm font-medium text-black placeholder:text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="w-24">
+                    <label className="mb-1 block text-xs font-medium text-gray-500">Price</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="10.00"
+                      value={row.itemCostPerAmount}
+                      onChange={(e) => updateBulkRow(index, "itemCostPerAmount", e.target.value)}
+                      className="h-10 w-full rounded-lg border-2 border-gray-300 bg-white px-3 text-sm font-medium text-black placeholder:text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div className="w-24">
+                    <label className="mb-1 block text-xs font-medium text-gray-500">Status</label>
+                    <select
+                      value={row.status}
+                      onChange={(e) => updateBulkRow(index, "status", e.target.value)}
+                      className="h-10 w-full rounded-lg border-2 border-gray-300 bg-white px-2 text-sm font-medium text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    >
+                      <option value="unpaid">Unpaid</option>
+                      <option value="paid">Paid</option>
+                    </select>
+                  </div>
+                  <button
+                    onClick={() => removeBulkRow(index)}
+                    disabled={bulkRows.length <= 1}
+                    className="mb-0.5 flex h-10 w-10 items-center justify-center rounded-lg text-gray-400 hover:bg-red-50 hover:text-red-500 disabled:opacity-30 transition-colors"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+
+              <Button variant="outline" size="sm" onClick={addBulkRow} className="w-full">
+                <Plus className="h-4 w-4" />
+                Add Another Item
+              </Button>
+            </div>
+
+            {/* Totals & Save */}
+            <div className="rounded-xl border-2 border-gray-200 bg-gray-50 p-4">
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-gray-500">
+                  {bulkRows.filter((r) => r.itemName.trim() && r.itemAmount && r.itemCostPerAmount).length} valid item{bulkRows.filter((r) => r.itemName.trim() && r.itemAmount && r.itemCostPerAmount).length !== 1 ? "s" : ""}
+                </span>
+                <span className="font-semibold text-black">
+                  {formatCurrency(
+                    bulkRows.reduce((sum, r) => {
+                      const qty = parseFloat(r.itemAmount || "0");
+                      const price = parseFloat(r.itemCostPerAmount || "0");
+                      return sum + qty * price;
+                    }, 0)
+                  )}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-2">
+              <Button
+                variant="outline"
+                onClick={() => { setBulkModalOpen(false); resetBulkForm(); }}
+              >
+                Cancel
+              </Button>
+              <Button onClick={handleBulkSave} loading={bulkSaving}>
+                <Plus className="h-4 w-4" />
+                Save All ({bulkRows.filter((r) => r.itemName.trim() && r.itemAmount && r.itemCostPerAmount).length})
               </Button>
             </div>
           </div>

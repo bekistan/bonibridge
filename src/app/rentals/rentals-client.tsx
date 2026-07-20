@@ -37,7 +37,7 @@ import {
   Building2,
 } from "lucide-react";
 import { useEffect, useState, useMemo } from "react";
-import type { MaterialRental, Profile } from "@/lib/types";
+import type { MaterialRental, Profile, RentalCostAuditLog } from "@/lib/types";
 
 interface RentalsClientProps {
   userId: string;
@@ -70,6 +70,12 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
   const [saving, setSaving] = useState(false);
   const [returningId, setReturningId] = useState<string | null>(null);
   const [formErrors, setFormErrors] = useState<FormErrors>({});
+
+  // Audit log state
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [historyRental, setHistoryRental] = useState<MaterialRental | null>(null);
+  const [historyEntries, setHistoryEntries] = useState<(RentalCostAuditLog & { changer?: Profile })[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   // Drill-down state
   const [view, setView] = useState<DrillView>("stores");
@@ -336,6 +342,23 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
     };
 
     if (editingRental) {
+      // Audit cost changes (admin only)
+      if (isAdmin) {
+        const oldCost = Number(editingRental.rental_cost);
+        const oldTotal = Number(editingRental.total_cost);
+        if (oldCost !== rentalCost || oldTotal !== totalCost) {
+          await supabase.from("rental_cost_audit_log").insert({
+            rental_id: editingRental.id,
+            changed_by: userId,
+            old_rental_cost: oldCost,
+            new_rental_cost: rentalCost,
+            old_total_cost: oldTotal,
+            new_total_cost: totalCost,
+            action: "cost_update",
+          });
+        }
+      }
+
       const { error } = await supabase
         .from("material_rentals")
         .update(rentalData)
@@ -413,23 +436,28 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
     try {
       toast("Preparing export...", "info");
 
-      const { data, error } = await supabase
-        .from("material_rentals")
-        .select("*, renter:profiles!material_rentals_rented_by_fkey(*)")
-        .order("rental_date", { ascending: false });
+      // Use data from current drill-down level
+      let exportData: (MaterialRental & { renter?: Profile })[];
+      let label: string;
 
-      if (error) {
-        toast(`Failed to export: ${error.message}`, "error");
-        return;
+      if (view === "items" && selectedPurpose) {
+        exportData = purposeItems;
+        label = `${selectedStore} - ${selectedPurpose}`;
+      } else if (view === "purposes" && selectedStore) {
+        exportData = storeGroups.get(selectedStore) || [];
+        label = selectedStore;
+      } else {
+        exportData = filteredRentals;
+        label = "All Stores";
       }
 
-      if (!data || data.length === 0) {
-        toast("No data to export.", "error");
+      if (exportData.length === 0) {
+        toast("No data to export at this level.", "error");
         return;
       }
 
       const headers = ["Item", "Store", "Category", "Rented By", "Rental Date", "Return Date", "Duration (Days)", "Quantity", "Unit Cost", "Total Cost", "Status", "Purpose", "Notes"];
-      const rows = data.map((o: any) => [
+      const rows = exportData.map((o) => [
         `"${(o.item_name || "").replace(/"/g, '""')}"`,
         `"${(o.store_name || "").replace(/"/g, '""')}"`,
         `"${(o.category || "").replace(/"/g, '""')}"`,
@@ -445,34 +473,57 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
         `"${(o.notes || "").replace(/"/g, '""')}"`,
       ]);
 
-      const totalCost = data.reduce((sum: number, o: any) => sum + Number(o.total_cost), 0);
-      const rentedCount = data.filter((o: any) => o.status === "rented").length;
-      const returnedCount = data.filter((o: any) => o.status === "returned").length;
+      const totalCost = exportData.reduce((sum, o) => sum + Number(o.total_cost), 0);
+      const rentedCount = exportData.filter((o) => o.status === "rented").length;
+      const returnedCount = exportData.filter((o) => o.status === "returned").length;
 
       const summaryRows = [
         [],
         ["Summary", "", "", "", "", "", "", "", "", "", "", "", ""],
-        [`"Total Rentals"`, `"${data.length}"`, "", "", "", "", "", "", "", "", "", "", ""],
+        [`"Total Rentals"`, `"${exportData.length}"`, "", "", "", "", "", "", "", "", "", "", ""],
         [`"Active (Rented)"`, `"${rentedCount}"`, "", "", "", "", "", "", "", "", "", "", ""],
         [`"Returned"`, `"${returnedCount}"`, "", "", "", "", "", "", "", "", "", "", ""],
         [`"Total Cost"`, `"${formatCurrency(totalCost)}"`, "", "", "", "", "", "", "", "", "", "", ""],
       ];
 
+      const safeName = label.replace(/[^a-zA-Z0-9]/g, "-").toLowerCase();
       const csvContent = "\uFEFF" + [headers.join(","), ...rows.map((r) => r.join(",")), ...summaryRows.map((r) => r.join(","))].join("\n");
       const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.setAttribute("download", `material-rentals-${new Date().toISOString().split("T")[0]}.csv`);
+      link.setAttribute("download", `rentals-${safeName}-${new Date().toISOString().split("T")[0]}.csv`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
 
-      toast(`Exported ${data.length} rental records to CSV.`, "success");
+      toast(`Exported ${exportData.length} rental records to CSV.`, "success");
     } catch (err) {
       toast(`Export failed: ${(err as Error).message}`, "error");
     }
+  };
+
+  const fetchAuditLog = async (rentalId: string) => {
+    setHistoryLoading(true);
+    const { data, error } = await supabase
+      .from("rental_cost_audit_log")
+      .select("*, changer:profiles!rental_cost_audit_log_changed_by_fkey(*)")
+      .eq("rental_id", rentalId)
+      .order("changed_at", { ascending: false });
+
+    if (error) {
+      toast(`Failed to load audit history: ${error.message}`, "error");
+    } else if (data) {
+      setHistoryEntries((data || []) as (RentalCostAuditLog & { changer?: Profile })[]);
+    }
+    setHistoryLoading(false);
+  };
+
+  const openHistoryModal = (rental: MaterialRental) => {
+    setHistoryRental(rental);
+    setHistoryModalOpen(true);
+    fetchAuditLog(rental.id);
   };
 
   const profileOptions = profiles.map((p) => ({
@@ -809,6 +860,16 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
                         >
                           <Edit2 className="h-4 w-4" />
                         </Button>
+                        {isAdmin && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => openHistoryModal(item)}
+                            title="Cost change history"
+                          >
+                            <Clock className="h-4 w-4" />
+                          </Button>
+                        )}
                         {(isAdmin || item.rented_by === userId) && (
                           <Button
                             variant="ghost"
@@ -1226,6 +1287,76 @@ export function RentalsClient({ userId, role, userName }: RentalsClientProps) {
                 {editingRental ? "Update Rental" : "Create Rental"}
               </Button>
             </div>
+          </div>
+        </Modal>
+
+        {/* Cost History Modal */}
+        <Modal
+          isOpen={historyModalOpen}
+          onClose={() => { setHistoryModalOpen(false); setHistoryEntries([]); setHistoryRental(null); }}
+          title={historyRental ? `Cost History — ${historyRental.item_name}` : "Cost Change History"}
+          size="lg"
+        >
+          <div className="space-y-4">
+            {historyLoading ? (
+              <div className="space-y-3 py-6">
+                {[...Array(3)].map((_, i) => (
+                  <div key={i} className="h-16 animate-pulse rounded-lg bg-gray-100" />
+                ))}
+              </div>
+            ) : historyEntries.length === 0 ? (
+              <div className="py-12 text-center text-black">
+                <Clock className="mx-auto mb-2 h-8 w-8 text-gray-300" />
+                <p className="text-sm text-gray-500">No cost changes recorded for this item.</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {historyEntries.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="rounded-xl border-2 border-gray-200 bg-white p-4 transition-all hover:border-indigo-200"
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-center gap-2">
+                        <div className="rounded-lg bg-indigo-50 p-1.5">
+                          <DollarSign className="h-4 w-4 text-indigo-600" />
+                        </div>
+                        <div>
+                          <span className="text-xs font-medium text-gray-500 uppercase tracking-wide">
+                            {entry.action === "cost_created" ? "Initial Cost Set" : "Cost Updated"}
+                          </span>
+                          <p className="text-xs text-gray-400">
+                            {formatDate(entry.changed_at)} • {entry.changer?.full_name || "Unknown"}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-xs text-gray-400">
+                        {new Date(entry.changed_at).toLocaleTimeString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 text-sm">
+                      <div className="flex-1">
+                        <span className="text-gray-500">Unit Cost:</span>
+                        <div className="flex items-center gap-2 mt-0.5">
+                          <span className="text-gray-400 line-through">{formatCurrency(Number(entry.old_rental_cost))}</span>
+                          <span className="text-gray-400">→</span>
+                          <span className="font-semibold text-black">{formatCurrency(Number(entry.new_rental_cost))}</span>
+                        </div>
+                      </div>
+                      <div className="h-8 w-px bg-gray-200" />
+                      <div className="flex-1">
+                        <span className="text-gray-500">Total Cost:</span>
+                        <div className="flex items-center gap-2 mt-0.5">
+                          <span className="text-gray-400 line-through">{formatCurrency(Number(entry.old_total_cost))}</span>
+                          <span className="text-gray-400">→</span>
+                          <span className="font-semibold text-black">{formatCurrency(Number(entry.new_total_cost))}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </Modal>
       </div>
