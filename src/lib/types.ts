@@ -64,6 +64,20 @@ export interface MaterialRental {
   renter?: Profile;
 }
 
+export interface RentalCostAuditLog {
+  id: string;
+  rental_id: string;
+  changed_by: string;
+  old_rental_cost: number;
+  new_rental_cost: number;
+  old_total_cost: number;
+  new_total_cost: number;
+  changed_at: string;
+  action: string;
+  // Joined fields
+  changer?: Profile;
+}
+
 export interface ReportFilters {
   restaurant_id?: string;
   start_date?: string;
