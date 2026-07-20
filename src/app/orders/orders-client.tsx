@@ -32,8 +32,9 @@ import {
   AlertTriangle,
   ShoppingCart,
   Download,
+  ChevronRight as ChevronRightIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
 import type { Order, Restaurant, Profile } from "@/lib/types";
 import {
   startOfDay,
@@ -49,6 +50,7 @@ import {
 } from "date-fns";
 
 type Period = "daily" | "weekly" | "monthly" | "custom";
+type DrillView = "restaurants" | "orders";
 
 interface OrdersClientProps {
   userId: string;
@@ -76,6 +78,10 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [saving, setSaving] = useState(false);
   const [formErrors, setFormErrors] = useState<FormErrors>({});
+
+  // Drill-down state
+  const [view, setView] = useState<DrillView>("restaurants");
+  const [selectedRestaurantId, setSelectedRestaurantId] = useState<string | null>(null);
 
   // Period filter state (lazily initialized from localStorage)
   const [period, setPeriod] = useState<Period>(() => {
@@ -122,26 +128,12 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
     return "all";
   });
   const [dateError, setDateError] = useState("");
-  const [selectedRestaurant, setSelectedRestaurant] = useState<string>(() => {
-    if (typeof window === "undefined") return "all";
-    try {
-      const saved = localStorage.getItem("orders-filters");
-      if (saved) return JSON.parse(saved).selectedRestaurant || "all";
-    } catch {}
-    return "all";
-  });
 
   // Summary state (totals for the full filtered period)
   const [summary, setSummary] = useState({ totalPaid: 0, totalUnpaid: 0, total: 0, paidCount: 0, unpaidCount: 0 });
 
   // Type count state (order counts per purchase type, unfiltered by purchaseType)
   const [typeCounts, setTypeCounts] = useState({ all: 0, restaurant: 0, catering: 0 });
-
-  // Pagination state
-  const [currentPage, setCurrentPage] = useState(1);
-  const [totalCount, setTotalCount] = useState(0);
-  const pageSize = 10;
-  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
 
   // Form state
   const [formRestaurant, setFormRestaurant] = useState("");
@@ -211,44 +203,74 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
     return `${customStart} – ${customEnd}`;
   };
 
-  const fetchOrders = async (page: number, term: string) => {
-    const from = (page - 1) * pageSize;
-    const to = from + pageSize - 1;
+  // ─── Derived Data ──────────────────────────────────────────────────────
+
+  // Apply filters to orders
+  const filteredOrders = useMemo(() => {
+    let result = [...orders];
+
+    if (purchaseType !== "all") {
+      result = result.filter((o) => o.purchase_type === purchaseType);
+    }
+    if (search) {
+      const term = search.toLowerCase();
+      result = result.filter(
+        (o) =>
+          o.item_name.toLowerCase().includes(term) ||
+          (o.restaurant?.name || "").toLowerCase().includes(term)
+      );
+    }
+
+    // Sort by date descending
+    result.sort((a, b) => new Date(b.order_date).getTime() - new Date(a.order_date).getTime());
+
+    return result;
+  }, [orders, purchaseType, search]);
+
+  // Group by restaurant
+  const restaurantGroups = useMemo(() => {
+    const map = new Map<string, (Order & { restaurant?: Restaurant; sales_person?: Profile })[]>();
+    for (const o of filteredOrders) {
+      const rid = o.restaurant_id;
+      const existing = map.get(rid) || [];
+      existing.push(o);
+      map.set(rid, existing);
+    }
+    return map;
+  }, [filteredOrders]);
+
+  // Orders for selected restaurant
+  const selectedRestaurantOrders = useMemo(() => {
+    if (!selectedRestaurantId) return [];
+    return restaurantGroups.get(selectedRestaurantId) || [];
+  }, [restaurantGroups, selectedRestaurantId]);
+
+  // Get restaurant name from id
+  const getRestaurantName = (id: string): string => {
+    const r = restaurants.find((r) => r.id === id);
+    return r?.name || "Unknown";
+  };
+
+  // ─── Data Fetching ─────────────────────────────────────────────────────
+
+  const fetchAllOrders = async () => {
     const { start, end } = getDateRange();
 
     let query = supabase
       .from("orders")
       .select(
-        "*, restaurant:restaurants(*), sales_person:profiles!orders_sales_person_id_fkey(*)",
-        { count: "exact" }
+        "*, restaurant:restaurants(*), sales_person:profiles!orders_sales_person_id_fkey(*)"
       )
       .gte("order_date", start)
       .lte("order_date", end)
-      .order("order_date", { ascending: false })
-      .range(from, to);
+      .order("order_date", { ascending: false });
 
-    if (selectedRestaurant !== "all") {
-      query = query.eq("restaurant_id", selectedRestaurant);
-    }
-
-    if (purchaseType !== "all") {
-      query = query.eq("purchase_type", purchaseType);
-    }
-
-    if (term) {
-      query = query.ilike("item_name", `%${term}%`);
-    }
-
-    const { data, count, error } = await query;
+    const { data, error } = await query;
     if (error) {
       toast(`Failed to load orders: ${error.message}`, "error");
       return [];
     }
-    if (data) {
-      setOrders(data as any);
-      setTotalCount(count || 0);
-    }
-    return data || [];
+    return (data || []) as (Order & { restaurant?: Restaurant; sales_person?: Profile })[];
   };
 
   const fetchRestaurants = async () => {
@@ -291,30 +313,24 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
           dateAnchor: dateAnchor.toISOString(),
           customStart,
           customEnd,
-          selectedRestaurant,
           purchaseType,
         })
       );
     } catch {}
-  }, [period, dateAnchor, customStart, customEnd, selectedRestaurant, purchaseType]);
+  }, [period, dateAnchor, customStart, customEnd, purchaseType]);
 
-  // Fetch orders and summary whenever filters change
+  // Fetch orders and summary whenever period/date/type filters change
   useEffect(() => {
     setLoading(true);
-    setCurrentPage(1);
     setSummary({ totalPaid: 0, totalUnpaid: 0, total: 0, paidCount: 0, unpaidCount: 0 });
     const { start, end } = getDateRange();
 
-    // Fetch summary totals for the full period (unpaginated)
+    // Fetch summary totals for the full period
     let summaryQuery = supabase
       .from("orders")
-      .select("amount, status")
+      .select("amount, status, purchase_type")
       .gte("order_date", start)
       .lte("order_date", end);
-
-    if (selectedRestaurant !== "all") {
-      summaryQuery = summaryQuery.eq("restaurant_id", selectedRestaurant);
-    }
 
     if (purchaseType !== "all") {
       summaryQuery = summaryQuery.eq("purchase_type", purchaseType);
@@ -335,34 +351,27 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
           paidCount: data.filter((o) => o.status === "paid").length,
           unpaidCount: data.filter((o) => o.status === "unpaid").length,
         });
+
+        // Compute type counts
+        const restaurant = data.filter((t) => t.purchase_type === "restaurant").length;
+        const catering = data.filter((t) => t.purchase_type === "catering").length;
+        setTypeCounts({ all: restaurant + catering, restaurant, catering });
       }
     });
 
-    // Fetch type counts (without purchaseType filter, so tabs show totals)
-    let typeCountQuery = supabase
-      .from("orders")
-      .select("purchase_type")
-      .gte("order_date", start)
-      .lte("order_date", end);
-
-    if (selectedRestaurant !== "all") {
-      typeCountQuery = typeCountQuery.eq("restaurant_id", selectedRestaurant);
-    }
-
-    typeCountQuery.then(({ data: typeData }) => {
-      if (typeData) {
-        const restaurant = typeData.filter((t) => t.purchase_type === "restaurant").length;
-        const catering = typeData.filter((t) => t.purchase_type === "catering").length;
-        setTypeCounts({
-          all: restaurant + catering,
-          restaurant,
-          catering,
-        });
-      }
+    fetchAllOrders().then((data) => {
+      setOrders(data);
+      setLoading(false);
     });
+  }, [period, dateAnchor, customStart, customEnd, purchaseType]);
 
-    fetchOrders(1, search).finally(() => setLoading(false));
-  }, [period, dateAnchor, customStart, customEnd, selectedRestaurant, search, purchaseType]);
+  // Reset drill-down when period/date/type changes
+  useEffect(() => {
+    setView("restaurants");
+    setSelectedRestaurantId(null);
+  }, [period, dateAnchor, customStart, customEnd, purchaseType]);
+
+  // ─── Form Validation ───────────────────────────────────────────────────
 
   const validateForm = (): boolean => {
     const errors: FormErrors = {};
@@ -400,7 +409,7 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
   const clearFormErrors = () => setFormErrors({});
 
   const resetForm = () => {
-    setFormRestaurant("");
+    setFormRestaurant(selectedRestaurantId || "");
     setFormItem("");
     setFormItemAmount("");
     setFormItemCostPerAmount("");
@@ -462,10 +471,6 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
       }
 
       toast("Order updated successfully", "success");
-      setSaving(false);
-      setModalOpen(false);
-      resetForm();
-      fetchOrders(currentPage, search);
     } else {
       const { error } = await supabase.from("orders").insert(orderData);
 
@@ -476,11 +481,15 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
       }
 
       toast("Order created successfully", "success");
-      setSaving(false);
-      setModalOpen(false);
-      resetForm();
-      setCurrentPage(1);
     }
+
+    setSaving(false);
+    setModalOpen(false);
+    resetForm();
+
+    // Refresh data
+    const freshData = await fetchAllOrders();
+    setOrders(freshData);
   };
 
   const handleDelete = async (id: string) => {
@@ -494,13 +503,8 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
 
     toast("Order deleted successfully", "success");
 
-    // If we just deleted the last item on the last page, roll back one page
-    // and let the useEffect re-fetch
-    if (orders.length <= 1 && currentPage > 1) {
-      setCurrentPage((p) => p - 1);
-    } else {
-      fetchOrders(currentPage, search);
-    }
+    const freshData = await fetchAllOrders();
+    setOrders(freshData);
   };
 
   const handleResetFilters = () => {
@@ -511,7 +515,6 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
     setDateAnchor(new Date());
     setCustomStart(format(new Date(Date.now() - 7 * 86400000), "yyyy-MM-dd"));
     setCustomEnd(format(new Date(), "yyyy-MM-dd"));
-    setSelectedRestaurant("all");
     setPurchaseType("all");
     setDateError("");
   };
@@ -527,10 +530,6 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
         .gte("order_date", start)
         .lte("order_date", end)
         .order("order_date", { ascending: false });
-
-      if (selectedRestaurant !== "all") {
-        query = query.eq("restaurant_id", selectedRestaurant);
-      }
 
       if (purchaseType !== "all") {
         query = query.eq("purchase_type", purchaseType);
@@ -563,7 +562,6 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
         `"${(o.notes || "").replace(/"/g, '""')}"`,
       ]);
 
-      // Compute summary from fetched data
       const totalCost = data.reduce((sum: number, o: any) => sum + Number(o.amount), 0);
       const totalPaid = data.filter((o: any) => o.status === "paid").reduce((sum: number, o: any) => sum + Number(o.amount), 0);
       const totalUnpaid = data.filter((o: any) => o.status === "unpaid").reduce((sum: number, o: any) => sum + Number(o.amount), 0);
@@ -607,6 +605,227 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
     label: `${p.full_name || p.email} (${p.role})`,
   }));
 
+  // ─── Breadcrumb ────────────────────────────────────────────────────────
+
+  const Breadcrumb = () => (
+    <nav className="flex items-center gap-1.5 text-sm text-black mb-4">
+      <button
+        onClick={() => { setView("restaurants"); setSelectedRestaurantId(null); }}
+        className="flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-gray-100 transition-colors font-medium"
+      >
+        <Building2 className="h-4 w-4" />
+        All Restaurants
+      </button>
+      {selectedRestaurantId && (
+        <>
+          <ChevronRightIcon className="h-4 w-4 text-gray-400" />
+          <span className="rounded-lg px-2 py-1 font-medium text-indigo-600">
+            {getRestaurantName(selectedRestaurantId)}
+          </span>
+        </>
+      )}
+    </nav>
+  );
+
+  // ─── Render: Restaurants Level ─────────────────────────────────────────
+
+  const renderRestaurantsView = () => {
+    const restaurantEntries = Array.from(restaurantGroups.entries());
+    if (restaurantEntries.length === 0) {
+      return (
+        <div className="py-16 text-center text-black">
+          <Building2 className="mx-auto mb-3 h-12 w-12 text-gray-300" />
+          <p className="text-lg font-medium">
+            {search
+              ? "No restaurants match your search."
+              : `No purchases found for ${getPeriodLabel().toLowerCase()}.`}
+          </p>
+          <p className="mt-1 text-sm text-gray-500">
+            Create your first purchase to get started.
+          </p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {restaurantEntries.map(([restaurantId, items]) => {
+          const restaurant = items[0]?.restaurant;
+          const totalAmount = items.reduce((sum, o) => sum + Number(o.amount), 0);
+          const paid = items.filter((o) => o.status === "paid");
+          const unpaid = items.filter((o) => o.status === "unpaid");
+          const restaurantItems = items.filter((o) => o.purchase_type === "restaurant");
+          const cateringItems = items.filter((o) => o.purchase_type === "catering");
+          const salesPeople = [...new Set(items.map((o) => o.sales_person?.full_name).filter(Boolean))];
+
+          return (
+            <button
+              key={restaurantId}
+              onClick={() => {
+                setSelectedRestaurantId(restaurantId);
+                setView("orders");
+              }}
+              className="group text-left w-full rounded-xl border-2 border-gray-200 bg-white p-5 transition-all hover:border-indigo-300 hover:shadow-lg hover:-translate-y-0.5"
+            >
+              <div className="flex items-start justify-between">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="rounded-xl bg-indigo-50 p-3 transition-colors group-hover:bg-indigo-100 shrink-0">
+                    <Building2 className="h-6 w-6 text-indigo-600" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-lg font-bold text-black truncate">{restaurant?.name || "Unknown"}</h3>
+                    <p className="text-sm text-gray-500">{items.length} order{items.length !== 1 ? "s" : ""}</p>
+                  </div>
+                </div>
+                <ChevronRightIcon className="h-5 w-5 text-gray-300 transition-colors group-hover:text-indigo-500 shrink-0" />
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1">
+                  <div className="h-2 w-2 rounded-full bg-emerald-500" />
+                  <span className="text-xs font-semibold text-emerald-700">{paid.length} Paid</span>
+                </div>
+                <div className="flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1">
+                  <div className="h-2 w-2 rounded-full bg-amber-500" />
+                  <span className="text-xs font-semibold text-amber-700">{unpaid.length} Unpaid</span>
+                </div>
+                {restaurantItems.length > 0 && (
+                  <div className="flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1">
+                    <span className="text-xs font-semibold text-blue-700">{restaurantItems.length} Restaurant</span>
+                  </div>
+                )}
+                {cateringItems.length > 0 && (
+                  <div className="flex items-center gap-1.5 rounded-lg bg-purple-50 px-2.5 py-1">
+                    <span className="text-xs font-semibold text-purple-700">{cateringItems.length} Catering</span>
+                  </div>
+                )}
+              </div>
+
+              {salesPeople.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1">
+                  {salesPeople.slice(0, 2).map((name, i) => (
+                    <span key={i} className="inline-flex items-center gap-1 rounded-md bg-gray-100 px-2 py-0.5 text-xs text-gray-600">
+                      <User className="h-3 w-3" />
+                      {name}
+                    </span>
+                  ))}
+                  {salesPeople.length > 2 && (
+                    <span className="text-xs text-gray-400">+{salesPeople.length - 2} more</span>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-3 flex items-center justify-between text-sm">
+                <span className="font-semibold text-black">{formatCurrency(totalAmount)}</span>
+                <span className="text-gray-400 group-hover:text-indigo-500 text-xs font-medium">
+                  View orders →
+                </span>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
+
+  // ─── Render: Orders Level (Table) ──────────────────────────────────────
+
+  const renderOrdersView = () => {
+    if (selectedRestaurantOrders.length === 0) {
+      return (
+        <div className="py-12 text-center text-black">
+          <ShoppingCart className="mx-auto mb-3 h-10 w-10 text-gray-300" />
+          <p>No orders found for this restaurant.</p>
+        </div>
+      );
+    }
+
+    return (
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <CardTitle className="flex items-center gap-2">
+            <ShoppingCart className="h-5 w-5" />
+            Orders — {getRestaurantName(selectedRestaurantId!)}
+          </CardTitle>
+          <span className="text-sm text-black">
+            {selectedRestaurantOrders.length} order{selectedRestaurantOrders.length !== 1 ? "s" : ""}
+          </span>
+        </CardHeader>
+        <CardContent className="p-0 sm:p-0">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Item</TableHead>
+                <TableHead>Sales Person</TableHead>
+                <TableHead>Date</TableHead>
+                <TableHead>Qty</TableHead>
+                <TableHead>Unit Price</TableHead>
+                <TableHead>Total</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="text-center">Type</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {selectedRestaurantOrders.map((order) => (
+                <TableRow key={order.id}>
+                  <TableCell className="font-medium text-black">
+                    {order.item_name}
+                  </TableCell>
+                  <TableCell>
+                    <div className="flex items-center gap-1.5">
+                      <User className="h-3.5 w-3.5 text-black shrink-0" />
+                      <span className="text-black">{order.sales_person?.full_name || "—"}</span>
+                    </div>
+                  </TableCell>
+                  <TableCell className="text-black whitespace-nowrap">
+                    {formatDate(order.order_date)}
+                  </TableCell>
+                  <TableCell className="text-black">{Number(order.item_amount)}</TableCell>
+                  <TableCell className="text-black">{formatCurrency(Number(order.item_cost_per_amount))}</TableCell>
+                  <TableCell className="font-semibold text-black">{formatCurrency(Number(order.amount))}</TableCell>
+                  <TableCell>
+                    <Badge variant={order.status === "paid" ? "success" : "warning"}>
+                      {order.status}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-center">
+                    <Badge variant={order.purchase_type === "catering" ? "info" : "default"}>
+                      {order.purchase_type === "catering" ? "Catering" : "Restaurant"}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="text-right text-black">
+                    <div className="flex items-center justify-end gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => openEditModal(order)}
+                      >
+                        <Edit2 className="h-4 w-4" />
+                      </Button>
+                      {(role === "admin" || order.sales_person_id === userId) && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handleDelete(order.id)}
+                          className="text-red-500 hover:text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
+    );
+  };
+
+  // ─── Main Render ───────────────────────────────────────────────────────
+
   return (
     <AppShell userRole={role} userName={userName}>
       <div className="space-y-6">
@@ -617,10 +836,7 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
             <input
               placeholder="Search purchases..."
               value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setCurrentPage(1);
-              }}
+              onChange={(e) => setSearch(e.target.value)}
               className="h-11 w-full rounded-lg border-2 border-gray-300 bg-white pl-10 pr-4 text-base font-medium text-black placeholder:text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
@@ -766,22 +982,6 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
                 >
                   Reset Filters
                 </Button>
-
-                {/* Restaurant Filter */}
-                <div className="ml-auto">
-                  <select
-                    value={selectedRestaurant}
-                    onChange={(e) => setSelectedRestaurant(e.target.value)}
-                    className="h-11 rounded-lg border-2 border-gray-300 bg-white px-3 text-base font-medium text-black focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  >
-                    <option value="all">All Restaurants</option>
-                    {restaurants.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
               </div>
             </div>
           </CardContent>
@@ -843,181 +1043,43 @@ export function OrdersClient({ userId, role, userName }: OrdersClientProps) {
           </Card>
         </div>
 
-        {/* Orders Table */}
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle>{getPeriodLabel()}</CardTitle>
-            {!loading && totalCount > 0 && (
-              <span className="text-sm text-black">                    {totalCount} purchase{totalCount !== 1 ? "s" : ""}
-              </span>
-            )}
-          </CardHeader>
-          <CardContent>
-            {loading ? (
-              <div className="space-y-3">
+        {/* Drill-down Content */}
+        {loading ? (
+          <Card>
+            <CardContent>
+              <div className="space-y-3 py-6">
                 {[...Array(5)].map((_, i) => (
                   <div key={i} className="h-12 animate-pulse rounded-lg bg-gray-100" />
                 ))}
               </div>
-            ) : orders.length === 0 ? (
-              <div className="py-12 text-center text-black">
-                <Plus className="mx-auto mb-2 h-8 w-8 text-black" />
-                <p>
-                  {search
-                    ? "No orders match your search."
-                    : "No purchases found. Create your first purchase!"}
+            </CardContent>
+          </Card>
+        ) : orders.length === 0 ? (
+          <Card>
+            <CardContent>
+              <div className="py-16 text-center text-black">
+                <ShoppingCart className="mx-auto mb-3 h-12 w-12 text-gray-300" />
+                <p className="text-lg font-medium">No purchases found.</p>
+                <p className="mt-1 text-sm text-gray-500">
+                  No purchases were made for {getPeriodLabel().toLowerCase()}.
                 </p>
+                <Button
+                  className="mt-4"
+                  onClick={() => { resetForm(); setModalOpen(true); }}
+                >
+                  <Plus className="h-4 w-4" />
+                  New Purchase
+                </Button>
               </div>
-            ) : (
-              <>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Item</TableHead>
-                      <TableHead>Restaurant</TableHead>
-                      <TableHead>Sales Person</TableHead>
-                      <TableHead>Date</TableHead>
-                      <TableHead>Qty</TableHead>
-                      <TableHead>Unit Price</TableHead>
-                      <TableHead>Total</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead className="text-center">Type</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {orders.map((order) => (
-                      <TableRow key={order.id}>
-                        <TableCell className="font-medium text-black">
-                          {order.item_name}
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-1.5">
-                            <Building2 className="h-3.5 w-3.5 text-black" />
-                            <span className="font-medium text-black">{order.restaurant?.name}</span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-1.5">
-                            <User className="h-3.5 w-3.5 text-black" />
-                            <span className="font-medium text-black">{order.sales_person?.full_name || "—"}</span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-black">
-                          {formatDate(order.order_date)}
-                        </TableCell>
-                        <TableCell className="text-black">
-                          {Number(order.item_amount)}
-                        </TableCell>
-                        <TableCell className="text-black">
-                          {formatCurrency(Number(order.item_cost_per_amount))}
-                        </TableCell>
-                        <TableCell className="font-semibold text-black">
-                          {formatCurrency(Number(order.amount))}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={order.status === "paid" ? "success" : "warning"}
-                          >
-                            {order.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-center">
-                          <Badge variant={order.purchase_type === "catering" ? "info" : "default"}>
-                            {order.purchase_type === "catering" ? "Catering" : "Restaurant"}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-right text-black">
-                          <div className="flex items-center justify-end gap-1">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => openEditModal(order)}
-                            >
-                              <Edit2 className="h-4 w-4" />
-                            </Button>
-                            {(role === "admin" || order.sales_person_id === userId) && (
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => handleDelete(order.id)}
-                                className="text-red-500 hover:text-red-700 hover:bg-red-50"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-
-                {/* Pagination */}
-                <div className="flex flex-col items-center justify-between gap-3 border-t-2 border-gray-200 px-2 pt-4 sm:flex-row">
-                  <p className="text-sm text-black">
-                    Showing {(currentPage - 1) * pageSize + 1}–
-                    {Math.min(currentPage * pageSize, totalCount)} of{" "}
-                    {totalCount} purchases
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                      disabled={currentPage <= 1}
-                    >
-                      <ChevronLeft className="h-4 w-4" />
-                      Previous
-                    </Button>
-
-                    <div className="hidden sm:flex items-center gap-1">
-                      {Array.from({ length: Math.min(totalPages, 5) }, (_, i) => {
-                        let pageNum: number;
-                        if (totalPages <= 5) {
-                          pageNum = i + 1;
-                        } else if (currentPage <= 3) {
-                          pageNum = i + 1;
-                        } else if (currentPage >= totalPages - 2) {
-                          pageNum = totalPages - 4 + i;
-                        } else {
-                          pageNum = currentPage - 2 + i;
-                        }
-                        return (
-                          <button
-                            key={pageNum}
-                            onClick={() => setCurrentPage(pageNum)}
-                            className={`flex h-8 w-8 items-center justify-center rounded-lg text-sm font-medium transition-colors ${
-                              currentPage === pageNum
-                                ? "bg-indigo-600 text-black"
-                                : "text-black hover:bg-gray-100"
-                            }`}
-                          >
-                            {pageNum}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <span className="text-sm text-black sm:hidden">
-                      Page {currentPage} of {totalPages}
-                    </span>
-
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                      disabled={currentPage >= totalPages}
-                    >
-                      Next
-                      <ChevronRight className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        ) : (
+          <>
+            <Breadcrumb />
+            {view === "restaurants" && renderRestaurantsView()}
+            {view === "orders" && renderOrdersView()}
+          </>
+        )}
 
         {/* Order Modal */}
         <Modal
